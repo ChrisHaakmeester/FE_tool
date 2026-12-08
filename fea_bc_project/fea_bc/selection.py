@@ -14,20 +14,34 @@ _AXES = {"x": (1.0, 0.0, 0.0), "y": (0.0, 1.0, 0.0), "z": (0.0, 0.0, 1.0)}
 class Selection:
     node_ids: np.ndarray
     label: str = ""
+    # Set when the selection is a known face (see faces.py): the indices, into mesh.boundary_triangles,
+    # of exactly the triangles that belong to it.
+    tri_ids: np.ndarray = None
 
     def __post_init__(self):
         self.node_ids = np.unique(np.asarray(self.node_ids, dtype=int))
+        if self.tri_ids is not None:
+            self.tri_ids = np.asarray(self.tri_ids, dtype=int).reshape(-1)
 
     def __len__(self):
         return len(self.node_ids)
 
     def union(self, other: "Selection") -> "Selection":
-        return Selection(np.union1d(self.node_ids, other.node_ids), f"{self.label} + {other.label}")
+        """Combine two selections. Exact face triangles are kept only if BOTH sides have them."""
+        tri = None
+        if self.tri_ids is not None and other.tri_ids is not None:
+            tri = np.union1d(self.tri_ids, other.tri_ids)
+        return Selection(np.union1d(self.node_ids, other.node_ids), f"{self.label} + {other.label}", tri)
+
+    def triangle_ids(self, mesh: Mesh) -> np.ndarray:
+        """Indices (into mesh.boundary_triangles) of this selection's surface triangles."""
+        if self.tri_ids is not None:
+            return self.tri_ids
+        return np.flatnonzero(np.isin(mesh.boundary_triangles, self.node_ids).all(axis=1))
 
     def triangles(self, mesh: Mesh) -> np.ndarray:
-        """Outward surface triangles of `mesh` whose 3 nodes are all selected, shape (T, 3)."""
-        tris = mesh.boundary_triangles
-        return tris[np.isin(tris, self.node_ids).all(axis=1)]
+        """Outward surface triangles of this selection, shape (T, 3)."""
+        return mesh.boundary_triangles[self.triangle_ids(mesh)]
 
 
 def _tol(mesh: Mesh, tol):

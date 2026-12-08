@@ -1,7 +1,8 @@
 import numpy as np
 import pytest
-from fea_bc import (Mesh, BoundaryConditions, make_box_mesh, select_plane, select_box,
+from fea_bc import (Mesh, BoundaryConditions, select_plane, select_box,
                     select_sphere, select_nearest, select_nodes)
+from sample_meshes import make_box_mesh, l_bracket, beam
 
 # the exact cube from the earlier example (node numbering differs from make_box_mesh)
 CUBE = Mesh(
@@ -205,3 +206,50 @@ def test_viz_geometry_for_each_item():
     origins, vectors = pieces["face_force"]["arrows"]
     assert len(origins) == len(vectors) == 9 and pieces["face_force"]["faces"] is not None
     assert pieces["point_force"]["arrows"][1].shape == (1, 3)
+
+
+# ---------- numbered faces and example meshes ----------
+def test_find_faces_on_box():
+    from fea_bc import find_faces
+    faces = find_faces(make_box_mesh((10, 10, 10), (2, 2, 2)))
+    assert [f.id for f in faces] == [1, 2, 3, 4, 5, 6]
+    assert np.allclose([f.area for f in faces], 100.0)
+    assert np.allclose(faces[0].normal, (-1, 0, 0)) and np.allclose(faces[5].normal, (0, 0, 1))
+    assert all(len(f.node_ids) == 9 for f in faces)
+
+
+def test_l_bracket_faces():
+    from fea_bc import find_faces, get_face, select_face
+    m = l_bracket()
+    faces = find_faces(m)
+    assert len(faces) == 8
+    assert np.isclose(sum(f.area for f in faces), 2 * 900 + 160 * 10)       # 2 end caps + perimeter*thickness
+    assert np.isclose(get_face(faces, 1).area, 200) and np.isclose(get_face(faces, 3).area, 100)
+    assert np.allclose(get_face(faces, 3).center[0], 60)                    # face 3 is the free end at x=60
+    with pytest.raises(ValueError, match="numbered 1 to 8"):
+        select_face(faces, 9)
+    used = np.unique(m.elements)
+    assert len(used) == m.n_nodes                                           # no orphan nodes left over
+
+
+def test_face_selection_uses_exact_triangles_and_loads_sum():
+    from fea_bc import find_faces, select_face
+    m = l_bracket()
+    faces = find_faces(m)
+    bcs = BoundaryConditions(m)
+    bcs.face_force(select_face(faces, 3), (0, 0, -500))
+    bcs.pressure(select_face(faces, 8), 0.2)                                # 0.2 MPa * 900 mm^2 = 180 N down
+    assert np.allclose(bcs.build().f.reshape(-1, 3).sum(axis=0), (0, 0, -680))
+    sel = select_face(faces, 3)
+    assert len(sel.triangles(m)) == len(faces[2].triangles)
+
+
+def test_choose_bcs_example_script_builds_cleanly():
+    import importlib.util, pathlib
+    path = pathlib.Path(__file__).resolve().parents[1] / "examples" / "choose_bcs.py"
+    spec = importlib.util.spec_from_file_location("choose_bcs", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    bcs = mod.build()
+    assert bcs.check() == []
+    assert np.allclose(bcs.build().f.reshape(-1, 3).sum(axis=0), (0, 0, -680))

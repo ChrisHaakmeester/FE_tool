@@ -1,3 +1,8 @@
 numpy
-pyvista      # 3D view only; the BC logic itself needs just numpy
-pytest       # for the tests
+pytest
+# for the click window and 3D views:
+pyvista
+pyvistaqt
+PySide6
+# optional, only to read Gmsh .msh files directly:
+# meshio
