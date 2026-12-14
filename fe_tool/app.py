@@ -252,7 +252,44 @@ class MainWindow(QtWidgets.QMainWindow):
         self.worker.failed.connect(lambda msg: self.solve_label.setText(""))
 
 
+def error_log_path() -> str:
+    folder = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "FE_tool")
+    os.makedirs(folder, exist_ok=True)
+    return os.path.join(folder, "error_log.txt")
+
+
+def report_error(exc_type, exc, tb):
+    """Show any unexpected error in a window and append it to error_log.txt, with the versions
+    of Python and the libraries, so it can be sent to whoever fixes it."""
+    import datetime
+    import platform
+    text = "".join(traceback.format_exception(exc_type, exc, tb))
+    versions = [f"Python {platform.python_version()} on {platform.platform()}"]
+    for name in ("numpy", "PySide6", "pyqtgraph", "OpenGL", "gmsh"):
+        try:
+            module = __import__(name)
+            versions.append(f"{name} {getattr(module, '__version__', '?')}")
+        except Exception as err:                                    # pragma: no cover
+            versions.append(f"{name}: {err}")
+    report = f"--- {datetime.datetime.now():%Y-%m-%d %H:%M:%S}\n" + "\n".join(versions) + "\n" + text
+    path = "(could not write the log)"
+    try:
+        path = error_log_path()
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(report + "\n")
+    except OSError:
+        pass
+    sys.__stderr__ and sys.__stderr__.write(report)
+    if QtWidgets.QApplication.instance() is not None:
+        box = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Icon.Critical, "FE_tool: unexpected error",
+                                    f"Something went wrong:\n\n{exc}\n\nThe details were saved to\n{path}\n"
+                                    "Please send that file along with what you clicked.")
+        box.setDetailedText(report)
+        box.exec()
+
+
 def main():
+    sys.excepthook = report_error
     app = qt_app()
     window = MainWindow()
     window.show()

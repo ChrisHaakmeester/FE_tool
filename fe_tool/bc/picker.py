@@ -12,19 +12,33 @@ import sys
 import numpy as np
 
 try:
-    from PySide6 import QtWidgets, QtCore
+    from PySide6 import QtWidgets, QtCore, QtGui
 except ImportError as e:                                       # pragma: no cover
     raise ImportError("The click window needs:  pip install PySide6-Essentials pyqtgraph PyOpenGL") from e
 
 from fe_tool.mesh import TetMesh as Mesh
 from .model import BoundaryConditions
 from .session import PickerSession, FACE, FLAT, POINT
-from .viz import MeshView, setup_geometry, face_colors, face_groups, qt_app
+from .viz import MeshView, setup_geometry, face_colors, face_groups, qt_app, SMOOTH, NODAL
 from .io import load_mesh, save_bc_arrays
 
 TINTS = {"constraint": "#7fa8ff", "point_force": "#ff9a76", "face_force": "#ff9a76",
          "traction": "#ff9a76", "pressure": "#7fd08c"}
 USER_ROLE = QtCore.Qt.ItemDataRole.UserRole
+
+
+def check_icon(color="#2e7d32", size=64) -> QtGui.QIcon:
+    """A green tick, drawn (no image file needed)."""
+    pix = QtGui.QPixmap(size, size)
+    pix.fill(QtCore.Qt.GlobalColor.transparent)
+    p = QtGui.QPainter(pix)
+    p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+    p.setPen(QtGui.QPen(QtGui.QColor(color), size * 0.15, QtCore.Qt.PenStyle.SolidLine,
+                        QtCore.Qt.PenCapStyle.RoundCap, QtCore.Qt.PenJoinStyle.RoundJoin))
+    p.drawPolyline([QtCore.QPointF(size * 0.18, size * 0.54), QtCore.QPointF(size * 0.42, size * 0.76),
+                    QtCore.QPointF(size * 0.84, size * 0.26)])
+    p.end()
+    return QtGui.QIcon(pix)
 
 
 def _spin(suffix, lo=-1e9, hi=1e9, decimals=3):
@@ -50,9 +64,15 @@ class PickerWindow(QtWidgets.QMainWindow):
         self.view.clicked.connect(self.click_at)
         self.view.set_outlines(face_groups(session.mesh, session.faces))
         layout.addWidget(self.view, 1)
-        layout.addWidget(self._build_panel(), 0)
+        scroll = QtWidgets.QScrollArea()
+        scroll.setWidget(self._build_panel())
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+        scroll.setFixedWidth(395)
+        layout.addWidget(scroll, 0)
         self.setCentralWidget(central)
-        self.resize(1300, 780)
+        self.resize(1300, 820)
         self.refresh()
 
     def closeEvent(self, ev):
@@ -156,6 +176,41 @@ class PickerWindow(QtWidgets.QMainWindow):
         list_l.addLayout(row)
         col.addWidget(list_box, 1)
 
+        show_box = QtWidgets.QGroupBox("Arrows and labels")
+        form = QtWidgets.QFormLayout(show_box)
+        self.style_combo = QtWidgets.QComboBox()
+        self.style_combo.addItem("Smooth: spread evenly over the face", SMOOTH)
+        self.style_combo.addItem("At each node: the nodal forces", NODAL)
+        self.style_combo.setToolTip("Smooth shows the load per area, so an even load looks even.\n"
+                                    "At each node shows the forces the solver gets (10-node faces put "
+                                    "them on the mid-side nodes only, so it looks patchy).")
+        form.addRow("Show", self.style_combo)
+        self.count_spin = QtWidgets.QSpinBox()
+        self.count_spin.setRange(1, 1000)
+        self.count_spin.setValue(40)
+        self.count_spin.setToolTip("About how many arrows (or support markers) per condition (Smooth only).")
+        form.addRow("Arrows per load", self.count_spin)
+        self.size_slider = QtWidgets.QSlider(QtCore.Qt.Orientation.Horizontal)
+        self.size_slider.setRange(1, 40)
+        self.size_slider.setValue(6)
+        self.size_label = QtWidgets.QLabel()
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(self.size_slider, 1)
+        row.addWidget(self.size_label)
+        form.addRow("Arrow length", row)
+        self.labels_check = QtWidgets.QCheckBox("Show values next to the arrows")
+        self.labels_check.setChecked(True)
+        form.addRow(self.labels_check)
+        self.axes_check = QtWidgets.QCheckBox("Show X Y Z axes")
+        self.axes_check.setChecked(True)
+        form.addRow(self.axes_check)
+        self.style_combo.currentIndexChanged.connect(self._display_changed)
+        self.count_spin.valueChanged.connect(self._display_changed)
+        self.size_slider.valueChanged.connect(self._display_changed)
+        self.labels_check.toggled.connect(self._display_changed)
+        self.axes_check.toggled.connect(self._display_changed)
+        col.addWidget(show_box)
+
         self.status_label = QtWidgets.QLabel()
         self.status_label.setWordWrap(True)
         self.status_label.setTextFormat(QtCore.Qt.TextFormat.RichText)
@@ -163,7 +218,10 @@ class PickerWindow(QtWidgets.QMainWindow):
 
         row = QtWidgets.QHBoxLayout()
         export = QtWidgets.QPushButton("Save for solver…"); export.clicked.connect(self._export_dialog)
-        close = QtWidgets.QPushButton("Close"); close.clicked.connect(self.close)
+        close = QtWidgets.QPushButton(check_icon(), "Close"); close.clicked.connect(self.close)
+        close.setIconSize(QtCore.QSize(18, 18))
+        close.setToolTip("Close this window. The conditions are kept.")
+        self.close_button = close
         row.addWidget(export); row.addWidget(close)
         col.addLayout(row)
 
@@ -246,6 +304,11 @@ class PickerWindow(QtWidgets.QMainWindow):
         self._say(f"Saved fixed_dofs, fixed_values and f to {path}")
 
     # ------------------------------------------------------------------ display
+    def _display_changed(self, *_):
+        self.count_spin.setEnabled(self.style_combo.currentData() == SMOOTH)
+        self.view.show_axes = self.axes_check.isChecked()
+        self.refresh()
+
     def _say(self, text, error=False):
         self.message_label.setText(text)
         self.message_label.setStyleSheet("color: #b00020;" if error else "")
@@ -268,7 +331,11 @@ class PickerWindow(QtWidgets.QMainWindow):
         picked = s.picked_face.tri_ids if s.picked_face is not None else None
         self.view.set_face_colors(face_colors(s.mesh, s.faces, s.bcs, TINTS, picked))
         self.view.clear_overlays()
-        self.view.draw_pieces(setup_geometry(s.bcs))
+        self.size_label.setText(f"{self.size_slider.value()}% of part")
+        self.view.draw_pieces(setup_geometry(s.bcs, arrow_fraction=self.size_slider.value() / 100.0,
+                                             style=self.style_combo.currentData(),
+                                             arrows_per_load=self.count_spin.value()),
+                              labels=self.labels_check.isChecked())
         if s.picked_node is not None:
             self.view.add_points(s.mesh.nodes[[s.picked_node]], "#ffd60a", size=16)
 

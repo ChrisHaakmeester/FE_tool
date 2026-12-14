@@ -47,3 +47,36 @@ jobs:
         with:
           name: selftest
           path: selftest
+
+  # The app is built with 3.14 (above). This job checks newer Python versions, including opening
+  # the windows (GUI tests). If a library is not ready for a new Python, it shows up here.
+  newer-python:
+    runs-on: windows-latest
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.15"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          allow-prereleases: true
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Library versions
+        run: pip list
+
+      - name: Tests
+        run: python -m pytest -q
+
+      - name: Window tests (open the boundary-condition and results windows)
+        env:
+          FEA_BC_GUI_TEST: "1"
+        run: python -m pytest -q tests/test_bc_gui_clicks.py tests/test_import_and_results.py
