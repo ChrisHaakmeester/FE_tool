@@ -66,6 +66,35 @@ def read_stl(path):
     return np.array(v, dtype=float).reshape(-1, 3, 3)
 
 
+def stl_bounds(path, stl_unit="mm", out_unit="mm"):
+    """(lo, hi) corners of the STL's bounding box, converted from stl_unit to out_unit."""
+    v = read_stl(path).reshape(-1, 3) * (UNITS[stl_unit] / UNITS[out_unit])
+    return v.min(axis=0), v.max(axis=0)
+
+
+def suggest_element_size(dims):
+    """A starting element size for a part with bounding-box dimensions `dims`: about 1500 cubes of
+    that size fill the box (roughly 10 000 Tet10 elements for a solid part, a few seconds to solve),
+    but no bigger than the thinnest dimension. Rounded down to 1, 2 or 5 x a power of ten."""
+    dims = np.asarray(dims, float)
+    target = min((np.prod(dims) / 1500.0) ** (1 / 3), dims[dims > 0].min())
+    power = 10.0 ** math.floor(math.log10(target))
+    return max(m for m in (1, 2, 5, 10) if m * power <= target * (1 + 1e-9)) * power
+
+
+def units_warning(dims, unit="mm"):
+    """A warning if a part with these dimensions (in `unit`) looks the wrong size, i.e. the STL's
+    unit was probably chosen wrongly. None if the size is plausible (1 mm to 50 m)."""
+    longest_mm = float(np.max(dims)) * UNITS[unit] / UNITS["mm"]
+    if longest_mm < 1.0:
+        return (f"The part is only {longest_mm:.3g} mm long. Check the STL unit: a file saved in "
+                f"metres or inches but read as mm comes out this small.")
+    if longest_mm > 50000.0:
+        return (f"The part is {longest_mm / 1000:.3g} m long. Check the STL unit: a file saved in "
+                f"mm but read as metres or inches comes out this large.")
+    return None
+
+
 def check_stl(path):
     """Raise StlError unless the STL is a closed surface that can be filled with elements.
     Returns (number of triangles, enclosed volume in STL units^3)."""
@@ -398,6 +427,13 @@ def run(stl, size, stl_unit, out_unit, out_path=None, angle=40.0, log=print,
     n_tris, stl_volume = check_stl(stl)
     stl_volume *= scale ** 3
     log(f"STL: {n_tris} triangles, closed surface, volume {stl_volume:.6g} {out_unit}^3")
+    lo, hi = stl_bounds(stl, stl_unit, out_unit)
+    dims = hi - lo
+    log(f"Part size: {dims[0]:.6g} x {dims[1]:.6g} x {dims[2]:.6g} {out_unit} "
+        f"(STL read as {stl_unit})")
+    warning = units_warning(dims, out_unit)
+    if warning:
+        log(f"  WARNING: {warning}")
     mesh = mesh_stl(stl, size, scale, angle, log=log, show_gui=show_gui)
     vol = tet_volumes(mesh["nodes"], mesh["elements"])
     change = 100 * (vol.sum() - stl_volume) / stl_volume

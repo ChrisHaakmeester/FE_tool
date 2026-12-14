@@ -19,6 +19,30 @@ def _fmt(v):
     return f"{v:g}"
 
 
+def ray_triangles(origin, direction, nodes, tris):
+    """(triangle index, 3D point) of the nearest triangle (rows of `tris`, node ids into `nodes`)
+    hit by the ray origin + t * direction, t > 0; None if it misses them all.
+    Moller-Trumbore ray / triangle intersection, all triangles at once."""
+    o, d = np.asarray(origin, float), np.asarray(direction, float)
+    a, b, c = (nodes[tris[:, i]] for i in range(3))
+    e1, e2 = b - a, c - a
+    p = np.cross(d, e2)
+    det = np.einsum("ij,ij->i", e1, p)
+    ok = np.abs(det) > 1e-12 * np.abs(det).max()
+    inv = np.where(ok, 1.0 / np.where(ok, det, 1.0), 0.0)
+    s = o - a
+    u = np.einsum("ij,ij->i", s, p) * inv
+    q = np.cross(s, e1)
+    v = (q @ d) * inv
+    t = np.einsum("ij,ij->i", e2, q) * inv
+    eps = 1e-9
+    hit = ok & (u >= -eps) & (v >= -eps) & (u + v <= 1 + eps) & (t > 0)
+    if not hit.any():
+        return None
+    i = int(np.flatnonzero(hit)[np.argmin(t[hit])])
+    return i, o + t[i] * d
+
+
 class PickerSession:
     def __init__(self, mesh: Mesh, bcs: BoundaryConditions = None):
         self.mesh = mesh
@@ -78,26 +102,7 @@ class PickerSession:
 
     def ray_hit(self, origin, direction):
         """(triangle index, 3D point) of the nearest surface triangle hit by the ray, or None."""
-        o, d = np.asarray(origin, float), np.asarray(direction, float)
-        tris = self.mesh.boundary_triangles
-        a, b, c = (self.mesh.nodes[tris[:, i]] for i in range(3))
-        # Moller-Trumbore ray / triangle intersection, all triangles at once
-        e1, e2 = b - a, c - a
-        p = np.cross(d, e2)
-        det = np.einsum("ij,ij->i", e1, p)
-        ok = np.abs(det) > 1e-12 * np.abs(det).max()
-        inv = np.where(ok, 1.0 / np.where(ok, det, 1.0), 0.0)
-        s = o - a
-        u = np.einsum("ij,ij->i", s, p) * inv
-        q = np.cross(s, e1)
-        v = (q @ d) * inv
-        t = np.einsum("ij,ij->i", e2, q) * inv
-        eps = 1e-9
-        hit = ok & (u >= -eps) & (v >= -eps) & (u + v <= 1 + eps) & (t > 0)
-        if not hit.any():
-            return None
-        i = int(np.flatnonzero(hit)[np.argmin(t[hit])])
-        return i, o + t[i] * d
+        return ray_triangles(origin, direction, self.mesh.nodes, self.mesh.boundary_triangles)
 
     def _triangle_at(self, p) -> int:
         tris = self.mesh.boundary_triangles

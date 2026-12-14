@@ -38,6 +38,8 @@ def _spin(suffix, lo=-1e9, hi=1e9, decimals=3):
 
 
 class PickerWindow(QtWidgets.QMainWindow):
+    closed = QtCore.Signal()                                    # the window was closed
+
     def __init__(self, session: PickerSession, title="Boundary conditions: click a face"):
         super().__init__()
         self.session = session
@@ -52,6 +54,10 @@ class PickerWindow(QtWidgets.QMainWindow):
         self.setCentralWidget(central)
         self.resize(1300, 780)
         self.refresh()
+
+    def closeEvent(self, ev):
+        super().closeEvent(ev)
+        self.closed.emit()
 
     # ------------------------------------------------------------------ panel
     def _build_panel(self):
