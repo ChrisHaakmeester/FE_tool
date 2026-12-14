@@ -1,5 +1,6 @@
 """Tests for fe_tool.materials. Run from the project folder with: python -m pytest"""
 
+import numpy as np
 import pytest
 
 from fe_tool.materials import (
@@ -147,38 +148,80 @@ def test_to_dict_includes_yield_strength():
 
 def test_presets_load_and_are_valid():
     presets = load_presets()
-    assert len(presets) == 5
+    assert len(presets) == 4
     for m in presets.values():
         assert m.E > 0 and m.G > 0 and -1 < m.nu < 0.5
         assert m.G == pytest.approx(m.E / (2 * (1 + m.nu)))
         assert m.yield_strength > 0
+        assert m.density > 0
 
 
-def test_preset_yield_strengths():
-    presets = load_presets()
-    assert presets["steel"].yield_strength == 250
-    assert presets["al6061"].yield_strength == 276
+# key: (display name, E MPa, nu, minimum yield MPa)
+EXPECTED_PRESETS = {
+    "ss316l": ("Stainless steel 316L", 193000, 0.30, 170),
+    "in718": ("Inconel 718", 200000, 0.29, 1034),
+    "ti6al4v": ("Titanium Ti-6Al-4V", 113800, 0.342, 828),
+    "al6061": ("Aluminum 6061-T6", 68900, 0.33, 241),
+}
 
 
-def test_concrete_is_not_a_preset():
-    assert "Concrete" not in preset_names()
+@pytest.mark.parametrize("key", EXPECTED_PRESETS)
+def test_preset_values(key):
+    name, E, nu, yield_strength = EXPECTED_PRESETS[key]
+    m = load_presets()[key]
+    assert (m.name, m.E, m.nu, m.yield_strength) == (name, E, nu, yield_strength)
 
 
 def test_preset_names_for_dropdown():
-    names = preset_names()
-    assert names[0] == "Structural steel"
-    assert "Aluminum 6061-T6" in names
+    assert preset_names() == [v[0] for v in EXPECTED_PRESETS.values()]
 
 
-@pytest.mark.parametrize("name", ["steel", "STEEL", "Structural steel", " structural steel "])
+@pytest.mark.parametrize("name", ["in718", "IN718", "Inconel 718", " inconel 718 "])
 def test_preset_lookup_by_key_or_name(name):
     m = Material.preset(name)
-    assert m.E == 200000 and m.nu == 0.3
+    assert m.E == 200000 and m.nu == 0.29
 
 
 def test_unknown_preset_lists_options():
-    with pytest.raises(MaterialError, match="Available: Structural steel"):
+    with pytest.raises(MaterialError, match="Available: Stainless steel 316L"):
         Material.preset("unobtainium")
+
+
+# --- D matrix (stress = D @ strain) ------------------------------------------------
+
+def test_D_is_symmetric_and_positive_definite():
+    D = steel().D
+    assert D.shape == (6, 6)
+    assert np.allclose(D, D.T)
+    assert np.all(np.linalg.eigvalsh(D) > 0)
+
+
+def test_D_uniaxial_stress_gives_E_and_nu():
+    # Pull in x only: the strain is D^-1 @ [1, 0, 0, 0, 0, 0]
+    m = steel()
+    strain = np.linalg.solve(m.D, [1, 0, 0, 0, 0, 0])
+    assert 1 / strain[0] == pytest.approx(m.E)              # sigma_xx / eps_xx = E
+    assert -strain[1] / strain[0] == pytest.approx(m.nu)    # sideways shrink = nu
+    assert -strain[2] / strain[0] == pytest.approx(m.nu)
+
+
+def test_D_shear_uses_engineering_strain():
+    # tau = G * gamma, with gamma the engineering shear strain
+    m = steel()
+    stress = m.D @ np.array([0, 0, 0, 0, 0, 1e-3])
+    assert stress[5] == pytest.approx(m.G * 1e-3)
+    assert np.allclose(stress[:5], 0)
+
+
+def test_D_matches_lame_form_used_in_the_demos():
+    # The demo scripts build D from the Lame constants; both forms must agree.
+    m = steel()
+    lam = m.E * m.nu / ((1 + m.nu) * (1 - 2 * m.nu))
+    D = np.zeros((6, 6))
+    D[:3, :3] = lam
+    D[range(3), range(3)] += 2 * m.G
+    D[range(3, 6), range(3, 6)] = m.G
+    assert np.allclose(m.D, D)
 
 
 def test_bad_preset_file_names_the_entry(tmp_path):

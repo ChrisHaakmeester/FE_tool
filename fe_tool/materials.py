@@ -5,6 +5,9 @@ in MPa and density (optional) is in tonne/mm^3.
 
 Only two of E, nu, G are independent: G = E / (2 * (1 + nu)).
 
+Material.D is the 6x6 matrix the solver uses: stress = D @ strain, with
+strains ordered [xx, yy, zz, yz, xz, xy] and engineering shear strains.
+
 This module has no GUI code. The GUI should use:
     preset_names()            -> list for a dropdown
     Material.preset(name)     -> a ready material
@@ -18,6 +21,8 @@ import json
 import math
 from dataclasses import dataclass
 from pathlib import Path
+
+import numpy as np
 
 PRESETS_FILE = Path(__file__).with_name("materials.json")
 
@@ -135,6 +140,21 @@ class Material:
         object.__setattr__(self, "yield_strength", yield_strength)
         object.__setattr__(self, "density", density)
 
+    @property
+    def D(self) -> np.ndarray:
+        """6x6 constitutive matrix: stress = D @ strain.
+
+        Voigt order [xx, yy, zz, yz, xz, xy] with ENGINEERING shear strains
+        (gamma = 2 * epsilon), so the shear terms on the diagonal are just G.
+        """
+        E, nu = self.E, self.nu
+        c = E / ((1 + nu) * (1 - 2 * nu))
+        D = np.zeros((6, 6))
+        D[:3, :3] = c * nu                       # coupling between normal directions
+        D[[0, 1, 2], [0, 1, 2]] = c * (1 - nu)   # normal stiffness
+        D[[3, 4, 5], [3, 4, 5]] = self.G         # shear stiffness
+        return D
+
     @classmethod
     def preset(cls, name: str) -> "Material":
         """Look up a preset by its key ('steel') or display name ('Structural steel')."""
@@ -152,8 +172,9 @@ class Material:
                 "yield_strength": self.yield_strength, "density": self.density}
 
 
-def load_presets(path: Path | str = PRESETS_FILE) -> dict[str, Material]:
-    """Read the preset file and return {key: Material}, in file order."""
+def load_presets(path: Path | str | None = None) -> dict[str, Material]:
+    """Read the preset file (default: materials.json) and return {key: Material}, in file order."""
+    path = PRESETS_FILE if path is None else path   # looked up at call time, so tests can swap it
     with open(path, encoding="utf-8") as f:
         raw = json.load(f)
     presets = {}

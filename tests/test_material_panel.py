@@ -1,11 +1,25 @@
-"""Tests for the Tkinter material panel. The window is created hidden."""
+"""Tests for the Tkinter material panel. The window is created hidden.
+
+These tests use their own fixed preset list (tests/data/panel_test_presets.json),
+so they test how the panel behaves and keep passing when the real material
+list in fe_tool/materials.json changes.
+"""
 
 import tkinter as tk
+from pathlib import Path
 
 import pytest
 
+import fe_tool.materials
 from fe_tool.gui.material_panel import CUSTOM, CUSTOM_NAME, MaterialPanel
 from fe_tool.materials import MaterialError
+
+TEST_PRESETS = Path(__file__).parent / "data" / "panel_test_presets.json"
+
+
+@pytest.fixture(autouse=True)
+def fixed_presets(monkeypatch):
+    monkeypatch.setattr(fe_tool.materials, "PRESETS_FILE", TEST_PRESETS)
 
 
 @pytest.fixture

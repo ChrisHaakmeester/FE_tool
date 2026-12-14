@@ -1,8 +1,14 @@
 {
   "_units": "N-mm-MPa system: E, G and yield_strength in MPa, density in tonne/mm^3 (steel = 7.85e-9). Give any two of E, nu, G, plus yield_strength; density is optional.",
-  "steel":        {"name": "Structural steel",    "E": 200000, "nu": 0.30,  "yield_strength": 250, "density": 7.85e-9},
-  "stainless304": {"name": "Stainless steel 304", "E": 193000, "nu": 0.29,  "yield_strength": 215, "density": 8.00e-9},
-  "al6061":       {"name": "Aluminum 6061-T6",    "E": 68900,  "nu": 0.33,  "yield_strength": 276, "density": 2.70e-9},
-  "ti6al4v":      {"name": "Titanium Ti-6Al-4V",  "E": 113800, "nu": 0.342, "yield_strength": 880, "density": 4.43e-9},
-  "copper":       {"name": "Copper",              "E": 117000, "nu": 0.34,  "yield_strength": 70,  "density": 8.96e-9}
+  "_basis": "Wrought / machined material at room temperature. yield_strength is the specification MINIMUM (0.2% offset), not a typical value. Additively manufactured (3D printed) properties are different and are not included yet.",
+  "_sources": {
+    "ss316l":  "Annealed. Yield: ASTM A240 minimum, 25 ksi.",
+    "in718":   "Solution treated + aged. Yield: AMS 5662/5663 minimum, 150 ksi.",
+    "ti6al4v": "Annealed. Yield: ASTM B265 Grade 5 minimum, 120 ksi.",
+    "al6061":  "T6 temper. Yield: ASTM B209 minimum, 35 ksi."
+  },
+  "ss316l":  {"name": "Stainless steel 316L", "E": 193000, "nu": 0.30,  "yield_strength": 170,  "density": 8.00e-9},
+  "in718":   {"name": "Inconel 718",          "E": 200000, "nu": 0.29,  "yield_strength": 1034, "density": 8.19e-9},
+  "ti6al4v": {"name": "Titanium Ti-6Al-4V",   "E": 113800, "nu": 0.342, "yield_strength": 828,  "density": 4.43e-9},
+  "al6061":  {"name": "Aluminum 6061-T6",     "E": 68900,  "nu": 0.33,  "yield_strength": 241,  "density": 2.70e-9}
 }

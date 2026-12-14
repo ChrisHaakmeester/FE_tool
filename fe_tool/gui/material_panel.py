@@ -55,7 +55,7 @@ class MaterialPanel(ttk.LabelFrame):
         self,
         master,
         on_change: Callable[[Material | None], None] | None = None,
-        initial: str = "Structural steel",
+        initial: str | None = None,     # preset to start on; None = the first one in the list
         **kwargs,
     ):
         kwargs.setdefault("text", "Material")
@@ -98,7 +98,7 @@ class MaterialPanel(ttk.LabelFrame):
         self.status.grid(row=len(LABELS) + 1, column=0, columnspan=3, sticky="w", pady=(8, 0))
 
         self.columnconfigure(1, weight=1)
-        self.select(initial)
+        self.select(initial if initial is not None else preset_names()[0])
 
     # ------------------------------------------------------------------ public
 
