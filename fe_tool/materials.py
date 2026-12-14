@@ -1,12 +1,7 @@
 """Isotropic linear elastic materials for the 3D FE solver.
 
-Units: the solver uses the N-mm-MPa system, so E and G are in MPa and
-density (optional) is in tonne/mm^3.
-
-Strain/stress ordering (Voigt notation) used by the D matrix:
-    [xx, yy, zz, yz, xz, xy]
-with ENGINEERING shear strains (gamma = 2 * epsilon), so that
-    stress = D @ strain
+Units: the solver uses the N-mm-MPa system, so E, G and yield strength are
+in MPa and density (optional) is in tonne/mm^3.
 
 Only two of E, nu, G are independent: G = E / (2 * (1 + nu)).
 
@@ -23,8 +18,6 @@ import json
 import math
 from dataclasses import dataclass
 from pathlib import Path
-
-import numpy as np
 
 PRESETS_FILE = Path(__file__).with_name("materials.json")
 
@@ -51,6 +44,18 @@ def _to_float(value, label: str) -> float | None:
         raise MaterialError(f"{label} must be a number (got '{value}').") from None
     if not math.isfinite(number):
         raise MaterialError(f"{label} must be a finite number (got '{value}').")
+    return number
+
+
+def _positive(value, label: str, required: bool) -> float | None:
+    """A property that must be > 0. Blank/None is an error only if required."""
+    number = _to_float(value, label)
+    if number is None:
+        if required:
+            raise MaterialError(f"Enter a {label.lower()} (MPa).")
+        return None
+    if number <= 0:
+        raise MaterialError(f"{label} must be greater than 0 (got {number:g}).")
     return number
 
 
@@ -106,39 +111,29 @@ def complete_properties(E=None, nu=None, G=None) -> tuple[float, float, float]:
 class Material:
     """An isotropic linear elastic material.
 
-    Give any two of E, nu, G and the third is calculated:
-        Material("My alloy", E=150000, nu=0.31)
+    Give any two of E, nu, G (the third is calculated) and the yield strength:
+        Material("My alloy", E=150000, nu=0.31, yield_strength=300)
     """
 
     name: str
     E: float | None = None
     nu: float | None = None
     G: float | None = None
-    density: float | None = None
+    yield_strength: float | None = None   # required; MPa
+    density: float | None = None          # optional
 
     def __post_init__(self):
         E, nu, G = complete_properties(self.E, self.nu, self.G)
-        density = _to_float(self.density, "Density")
-        if density is not None and density <= 0:
-            raise MaterialError(f"Density must be greater than 0 (got {density:g}).")
+        yield_strength = _positive(self.yield_strength, "Yield strength", required=True)
+        density = _positive(self.density, "Density", required=False)
         name = str(self.name).strip() or "Custom material"
         # The dataclass is frozen (read-only), so set the completed values directly.
         object.__setattr__(self, "name", name)
         object.__setattr__(self, "E", E)
         object.__setattr__(self, "nu", nu)
         object.__setattr__(self, "G", G)
+        object.__setattr__(self, "yield_strength", yield_strength)
         object.__setattr__(self, "density", density)
-
-    @property
-    def D(self) -> np.ndarray:
-        """6x6 constitutive matrix: stress = D @ strain (Voigt, engineering shear)."""
-        E, nu = self.E, self.nu
-        c = E / ((1 + nu) * (1 - 2 * nu))
-        D = np.zeros((6, 6))
-        D[:3, :3] = c * nu                       # coupling between normal directions
-        D[[0, 1, 2], [0, 1, 2]] = c * (1 - nu)   # normal stiffness
-        D[[3, 4, 5], [3, 4, 5]] = self.G         # shear stiffness
-        return D
 
     @classmethod
     def preset(cls, name: str) -> "Material":
@@ -154,7 +149,7 @@ class Material:
     def to_dict(self) -> dict:
         """Plain values, e.g. for filling GUI fields or saving a model."""
         return {"name": self.name, "E": self.E, "nu": self.nu, "G": self.G,
-                "density": self.density}
+                "yield_strength": self.yield_strength, "density": self.density}
 
 
 def load_presets(path: Path | str = PRESETS_FILE) -> dict[str, Material]:
@@ -171,6 +166,7 @@ def load_presets(path: Path | str = PRESETS_FILE) -> dict[str, Material]:
                 E=entry.get("E"),
                 nu=entry.get("nu"),
                 G=entry.get("G"),
+                yield_strength=entry.get("yield_strength"),
                 density=entry.get("density"),
             )
         except MaterialError as err:

@@ -1,9 +1,8 @@
 {
-  "_units": "N-mm-MPa system: E and G in MPa, density in tonne/mm^3 (steel = 7.85e-9). Give any two of E, nu, G; density is optional.",
-  "steel":        {"name": "Structural steel",    "E": 200000, "nu": 0.30,  "density": 7.85e-9},
-  "stainless304": {"name": "Stainless steel 304", "E": 193000, "nu": 0.29,  "density": 8.00e-9},
-  "al6061":       {"name": "Aluminum 6061-T6",    "E": 68900,  "nu": 0.33,  "density": 2.70e-9},
-  "ti6al4v":      {"name": "Titanium Ti-6Al-4V",  "E": 113800, "nu": 0.342, "density": 4.43e-9},
-  "copper":       {"name": "Copper",              "E": 117000, "nu": 0.34,  "density": 8.96e-9},
-  "concrete":     {"name": "Concrete",            "E": 30000,  "nu": 0.20,  "density": 2.40e-9}
+  "_units": "N-mm-MPa system: E, G and yield_strength in MPa, density in tonne/mm^3 (steel = 7.85e-9). Give any two of E, nu, G, plus yield_strength; density is optional.",
+  "steel":        {"name": "Structural steel",    "E": 200000, "nu": 0.30,  "yield_strength": 250, "density": 7.85e-9},
+  "stainless304": {"name": "Stainless steel 304", "E": 193000, "nu": 0.29,  "yield_strength": 215, "density": 8.00e-9},
+  "al6061":       {"name": "Aluminum 6061-T6",    "E": 68900,  "nu": 0.33,  "yield_strength": 276, "density": 2.70e-9},
+  "ti6al4v":      {"name": "Titanium Ti-6Al-4V",  "E": 113800, "nu": 0.342, "yield_strength": 880, "density": 4.43e-9},
+  "copper":       {"name": "Copper",              "E": 117000, "nu": 0.34,  "yield_strength": 70,  "density": 8.96e-9}
 }
