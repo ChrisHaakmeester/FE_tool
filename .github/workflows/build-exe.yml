@@ -1,0 +1,49 @@
+# Builds the Windows app, runs the tests and a self test of the built exe, and uploads it.
+# Download: GitHub -> Actions -> latest "Build Windows app" run -> Artifacts -> FE_tool-windows
+name: Build Windows app
+
+on:
+  push:
+    branches: [main, integration]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Tests
+        run: python -m pytest -q
+
+      - name: Build FE_tool.exe
+        run: pyinstaller packaging/fe_tool.spec --noconfirm --distpath dist --workpath build
+
+      - name: Self test of the exe (mesh, solve, draw the Simple_Beam)
+        shell: pwsh
+        run: |
+          $p = Start-Process dist\FE_tool\FE_tool.exe -ArgumentList "--selftest","examples\stl\Simple_Beam.STL","selftest" -Wait -PassThru
+          Get-Content selftest\selftest.txt
+          if ($p.ExitCode -ne 0) { exit 1 }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FE_tool-windows
+          path: dist/FE_tool
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: selftest
+          path: selftest

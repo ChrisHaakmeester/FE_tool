@@ -1,8 +1,0 @@
-numpy
-pytest
-# for the click window and 3D views:
-pyvista
-pyvistaqt
-PySide6
-# optional, only to read Gmsh .msh files directly:
-# meshio

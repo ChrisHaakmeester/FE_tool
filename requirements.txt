@@ -1,2 +1,8 @@
 numpy
 pytest
+# meshing (STL -> 10-node tetrahedra)
+gmsh
+# windows and 3D views (Qt + OpenGL; PyVista/VTK is not used, see fe_tool/bc/viz.py)
+PySide6-Essentials
+pyqtgraph
+PyOpenGL
