@@ -2,7 +2,22 @@
 
 3D linear static stress analysis with 10-node tetrahedra (C3D10), in Python.
 
-## Run it
+## Windows app (no Python needed)
+
+GitHub builds `FE_tool.exe` on every push to `main`: open the repo's **Actions** tab, then the
+latest **Build Windows app** run, and download **FE_tool-windows** under *Artifacts*. Unzip it and run
+`FE_tool.exe` (keep the `_internal` folder next to it). Downloads are kept for 90 days.
+
+The app is not code-signed, so:
+- Windows SmartScreen may say "Windows protected your PC": click *More info* and then *Run anyway*.
+- On a PC where **Smart App Control** is on, Windows blocks the app outright. Run it from source
+  instead (below). Don't turn Smart App Control off for this: it can't be turned back on without
+  reinstalling Windows.
+
+To build it yourself: `.venv\Scripts\pip install pyinstaller` and then
+`.venv\Scripts\pyinstaller packaging\fe_tool.spec --noconfirm` (it goes to `dist\FE_tool\`).
+
+## Run from source
 
     python -m venv .venv
     .venv\Scripts\pip install -r requirements.txt

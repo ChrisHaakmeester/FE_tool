@@ -4,3 +4,5 @@ __pycache__/
 .venv/
 # meshes generated from the STLs by the examples (rebuild by running them)
 examples/meshes/
+build/
+dist/
