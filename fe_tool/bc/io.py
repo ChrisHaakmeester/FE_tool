@@ -1,30 +1,32 @@
-"""Reading a mesh that someone else made, and writing the result for the solver."""
+"""Reading a mesh that the meshing step made, and writing the result for the solver."""
 from pathlib import Path
+
 import numpy as np
-from .mesh import Mesh
+
+from fe_tool.mesh import TetMesh as Mesh
 
 
 def save_mesh(mesh: Mesh, path):
+    """Write nodes and Tet10 elements to an .npz (no named surfaces; use the .inp for those)."""
     np.savez(path, nodes=mesh.nodes, elements=mesh.elements)
 
 
 def load_mesh(path) -> Mesh:
-    """Load a tetrahedral mesh.  .npz (arrays 'nodes' (N,3) and 'elements' (M,4)), or any file
-    PyVista can read (.vtu, .vtk, and .msh from Gmsh if `pip install meshio`)."""
+    """Load a Tet10 mesh: an Abaqus .inp from the mesher (with its named faces), or an .npz with
+    arrays 'nodes' (N, 3) and 'elements' (M, 10)."""
     path = Path(path)
     if not path.exists():
         raise FileNotFoundError(f"mesh file not found: {path}")
-    if path.suffix.lower() == ".npz":
+    suffix = path.suffix.lower()
+    if suffix == ".inp":
+        from fe_tool.mesher.inp import read_inp
+        return read_inp(path)
+    if suffix == ".npz":
         data = np.load(path)
         if "nodes" not in data or "elements" not in data:
             raise ValueError(f"{path.name} must contain arrays called 'nodes' and 'elements'")
         return Mesh(data["nodes"], data["elements"])
-    import pyvista as pv
-    grid = pv.read(str(path))
-    tets = getattr(grid, "cells_dict", {}).get(pv.CellType.TETRA)
-    if tets is None or len(tets) == 0:
-        raise ValueError(f"{path.name} has no tetrahedra (4-node solid elements)")
-    return Mesh(np.asarray(grid.points), np.asarray(tets))
+    raise ValueError(f"{path.name}: use an .inp file from the mesher (or an .npz with nodes and elements)")
 
 
 def save_bc_arrays(built, path):

@@ -5,7 +5,7 @@ three nodes are all in the selection are used (see Selection.triangles).
 """
 from dataclasses import dataclass
 import numpy as np
-from .mesh import Mesh
+from fe_tool.mesh import TetMesh as Mesh
 
 _AXES = {"x": (1.0, 0.0, 0.0), "y": (0.0, 1.0, 0.0), "z": (0.0, 0.0, 1.0)}
 
@@ -34,14 +34,15 @@ class Selection:
         return Selection(np.union1d(self.node_ids, other.node_ids), f"{self.label} + {other.label}", tri)
 
     def triangle_ids(self, mesh: Mesh) -> np.ndarray:
-        """Indices (into mesh.boundary_triangles) of this selection's surface triangles."""
+        """Indices (into mesh.boundary_faces) of this selection's surface triangles: those whose
+        6 nodes (corners and mid-sides) are all selected."""
         if self.tri_ids is not None:
             return self.tri_ids
-        return np.flatnonzero(np.isin(mesh.boundary_triangles, self.node_ids).all(axis=1))
+        return np.flatnonzero(np.isin(mesh.boundary_tri6, self.node_ids).all(axis=1))
 
     def triangles(self, mesh: Mesh) -> np.ndarray:
-        """Outward surface triangles of this selection, shape (T, 3)."""
-        return mesh.boundary_triangles[self.triangle_ids(mesh)]
+        """Outward 6-node surface triangles of this selection, shape (T, 6)."""
+        return mesh.boundary_tri6[self.triangle_ids(mesh)]
 
 
 def _tol(mesh: Mesh, tol):

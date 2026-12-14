@@ -2,3 +2,5 @@ __pycache__/
 .pytest_cache/
 *.pyc
 .venv/
+# meshes generated from the STLs by the examples (rebuild by running them)
+examples/meshes/

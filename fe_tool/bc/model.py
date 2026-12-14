@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from typing import NamedTuple
 import numpy as np
 
-from .mesh import Mesh
+from fe_tool.mesh import TetMesh as Mesh
 from .selection import Selection
 from . import loads
 

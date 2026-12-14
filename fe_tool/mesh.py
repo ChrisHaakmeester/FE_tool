@@ -64,6 +64,19 @@ class TetMesh:
         self.surfaces = {k: np.asarray(v, dtype=np.int64).reshape(-1, 2) for k, v in self.surfaces.items()}
         self.node_sets = {k: np.unique(np.asarray(v, dtype=np.int64)) for k, v in self.node_sets.items()}
 
+    @classmethod
+    def from_tet4(cls, nodes, elements, **kwargs) -> "TetMesh":
+        """Make a straight-sided Tet10 mesh from 4-node tetrahedra by adding a node at the
+        middle of every edge (shared by the elements that share the edge). For test meshes."""
+        nodes = np.asarray(nodes, dtype=float)
+        elements = np.asarray(elements, dtype=np.int64)
+        local_edges = [(0, 1), (1, 2), (0, 2), (0, 3), (1, 3), (2, 3)]        # -> C3D10 nodes 4..9
+        pairs = np.sort(np.stack([elements[:, [a, b]] for a, b in local_edges], axis=1), axis=2)  # (M, 6, 2)
+        unique, inverse = np.unique(pairs.reshape(-1, 2), axis=0, return_inverse=True)
+        mid = 0.5 * (nodes[unique[:, 0]] + nodes[unique[:, 1]])
+        mid_ids = len(nodes) + inverse.reshape(-1, 6)
+        return cls(np.vstack([nodes, mid]), np.hstack([elements, mid_ids]), **kwargs)
+
     @property
     def n_nodes(self) -> int:
         return len(self.nodes)
@@ -89,8 +102,30 @@ class TetMesh:
         _, inverse, counts = np.unique(key, axis=0, return_inverse=True, return_counts=True)
         if counts.max() > 2:
             raise ValueError("Mesh is not valid: a face is shared by more than 2 elements")
-        on_surface = np.flatnonzero(counts[inverse.reshape(-1)] == 1)
+        on_surface = np.flatnonzero(counts[inverse.reshape(-1)] == 1)   # ascending element*4 + face
         return np.column_stack([on_surface // 4, on_surface % 4])
+
+    @cached_property
+    def boundary_tri6(self) -> np.ndarray:
+        """(K, 6) outward 6-node triangles of every boundary face, in the order of boundary_faces.
+        Columns: 3 corners, then the mid-sides of edges c0-c1, c1-c2, c2-c0."""
+        return self.face_tri6(self.boundary_faces)
+
+    @property
+    def boundary_triangles(self) -> np.ndarray:
+        """(K, 3) corner nodes of every boundary face, outward. For drawing and clicking:
+        the elements have straight edges, so these flat triangles ARE the surface."""
+        return self.boundary_tri6[:, :3]
+
+    def boundary_ids(self, faces) -> np.ndarray:
+        """Positions in boundary_faces of the given (element, local face) pairs."""
+        faces = np.asarray(faces, dtype=np.int64).reshape(-1, 2)
+        code = self.boundary_faces[:, 0] * 4 + self.boundary_faces[:, 1]   # sorted, see boundary_faces
+        wanted = faces[:, 0] * 4 + faces[:, 1]
+        pos = np.searchsorted(code, wanted)
+        if np.any(pos >= len(code)) or np.any(code[np.minimum(pos, len(code) - 1)] != wanted):
+            raise ValueError("some of these faces are not on the outside of the part")
+        return pos
 
     def face_tri6(self, faces) -> np.ndarray:
         """(K, 6) global node indices of the given (element, local face) pairs, as outward 6-node triangles."""

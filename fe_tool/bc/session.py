@@ -7,12 +7,12 @@
     fixed_dofs, fixed_values, f = session.bcs.build()
 """
 import numpy as np
-from .mesh import Mesh
+from fe_tool.mesh import TetMesh as Mesh
 from .model import BoundaryConditions, BCItem
-from .faces import find_faces, Face
+from .faces import find_faces, flat_region, Face
 from .selection import Selection
 
-FACE, POINT = "face", "point"
+FACE, FLAT, POINT = "face", "flat", "point"   # whole face / just the flat area clicked / one node
 
 
 def _fmt(v):
@@ -33,8 +33,8 @@ class PickerSession:
 
     # ---------- picking ----------
     def set_mode(self, mode: str):
-        if mode not in (FACE, POINT):
-            raise ValueError("mode must be 'face' or 'point'")
+        if mode not in (FACE, FLAT, POINT):
+            raise ValueError("mode must be 'face', 'flat' or 'point'")
         self.mode = mode
         self.clear_pick()
 
@@ -48,18 +48,56 @@ class PickerSession:
         if not 0 <= tri_id < len(tris):
             raise ValueError("that is not a surface triangle")
         self.clear_pick()
-        if self.mode == FACE:
+        if self.mode in (FACE, FLAT):
             fid = int(self._tri_face[tri_id])
-            self.picked_face = next(f for f in self.faces if f.id == fid)
+            face = next(f for f in self.faces if f.id == fid)
+            if self.mode == FLAT:
+                face = flat_region(self.mesh, tri_id, parent=face)
+                if len(face.tri_ids) == len(next(f for f in self.faces if f.id == fid).tri_ids):
+                    face.label = ""                     # the whole face is flat: it is just "face N"
+            self.picked_face = face
         else:
-            corners = tris[tri_id]
-            d = np.linalg.norm(self.mesh.nodes[corners] - np.asarray(point, float), axis=1)
-            self.picked_node = int(corners[np.argmin(d)])
+            # nearest of the triangle's 6 nodes: corners and mid-side nodes are all real nodes
+            nodes6 = self.mesh.boundary_tri6[tri_id]
+            d = np.linalg.norm(self.mesh.nodes[nodes6] - np.asarray(point, float), axis=1)
+            self.picked_node = int(nodes6[np.argmin(d)])
         return self.pick_text
 
     def pick_point(self, point) -> str:
         """Same as pick_triangle, but finds the triangle from a 3D point on the surface (for scripts/tests)."""
         return self.pick_triangle(self._triangle_at(np.asarray(point, float)), point)
+
+    def pick_ray(self, origin, direction) -> str:
+        """A click, as a line from the camera through the mouse: picks the first surface triangle it hits.
+        This is what the window calls; it needs no graphics library, so it is tested directly."""
+        hit = self.ray_hit(origin, direction)
+        if hit is None:
+            self.clear_pick()
+            return "Nothing there: click on the part"
+        return self.pick_triangle(*hit)
+
+    def ray_hit(self, origin, direction):
+        """(triangle index, 3D point) of the nearest surface triangle hit by the ray, or None."""
+        o, d = np.asarray(origin, float), np.asarray(direction, float)
+        tris = self.mesh.boundary_triangles
+        a, b, c = (self.mesh.nodes[tris[:, i]] for i in range(3))
+        # Moller-Trumbore ray / triangle intersection, all triangles at once
+        e1, e2 = b - a, c - a
+        p = np.cross(d, e2)
+        det = np.einsum("ij,ij->i", e1, p)
+        ok = np.abs(det) > 1e-12 * np.abs(det).max()
+        inv = np.where(ok, 1.0 / np.where(ok, det, 1.0), 0.0)
+        s = o - a
+        u = np.einsum("ij,ij->i", s, p) * inv
+        q = np.cross(s, e1)
+        v = (q @ d) * inv
+        t = np.einsum("ij,ij->i", e2, q) * inv
+        eps = 1e-9
+        hit = ok & (u >= -eps) & (v >= -eps) & (u + v <= 1 + eps) & (t > 0)
+        if not hit.any():
+            return None
+        i = int(np.flatnonzero(hit)[np.argmin(t[hit])])
+        return i, o + t[i] * d
 
     def _triangle_at(self, p) -> int:
         tris = self.mesh.boundary_triangles
@@ -75,7 +113,8 @@ class PickerSession:
         u = (d11 * d20 - d01 * d21) / den
         w = (d00 * d21 - d01 * d20) / den
         eps = 1e-9
-        inside = (u >= -eps) & (w >= -eps) & (u + w <= 1 + eps)
+        span = np.linalg.norm(self.mesh.nodes.max(0) - self.mesh.nodes.min(0))
+        inside = (u >= -eps) & (w >= -eps) & (u + w <= 1 + eps) & (plane_dist < 1e-6 * span)
         if not inside.any():
             raise ValueError("that point is not on the surface of the part")
         cand = np.flatnonzero(inside)
@@ -85,10 +124,7 @@ class PickerSession:
     def pick_text(self) -> str:
         if self.picked_face is not None:
             f = self.picked_face
-            n = f.normal
-            direction = "xyz"[int(np.argmax(np.abs(n)))]
-            sign = "+" if n[int(np.argmax(np.abs(n)))] > 0 else "-"
-            return f"Face {f.id}  (faces {sign}{direction}, {f.area:g} mm\u00b2)"
+            return f"{f.title[0].upper() + f.title[1:]}  ({f.direction}, {f.area:.6g} mm\u00b2)"
         if self.picked_node is not None:
             x, y, z = self.mesh.nodes[self.picked_node]
             return f"Point: node {self.picked_node}  at ({x:g}, {y:g}, {z:g})"
@@ -102,7 +138,7 @@ class PickerSession:
         raise ValueError("Click a face (or a point) on the part first.")
 
     def _where(self) -> str:
-        return f"face {self.picked_face.id}" if self.picked_face is not None else f"node {self.picked_node}"
+        return self.picked_face.title if self.picked_face is not None else f"node {self.picked_node}"
 
     # ---------- applying ----------
     def _commit(self, make) -> BCItem:

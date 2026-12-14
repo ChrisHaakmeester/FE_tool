@@ -1,38 +1,30 @@
 """Click-to-apply boundary conditions in a 3D window.
 
-    python -m fea_bc.picker path/to/mesh.npz            (.npz with nodes + elements, or .vtu / .vtk / .msh)
-    python -m fea_bc.picker mesh.npz --out bcs.npz      (also saves fixed_dofs / fixed_values / f on close)
+    python -m fe_tool.bc.picker part.inp                 (the .inp the mesher wrote)
+    python -m fe_tool.bc.picker part.inp --out bcs.npz   (also saves fixed_dofs / fixed_values / f on close)
 
 From Python:   bcs = run(mesh)      # opens the window, returns the BoundaryConditions when it is closed
 
-Needs:  pip install PySide6 pyvistaqt pyvista
+Needs:  pip install PySide6-Essentials pyqtgraph PyOpenGL
 """
 import sys
+
 import numpy as np
 
 try:
-    from qtpy import QtWidgets, QtCore
-    from pyvistaqt import QtInteractor
-    import vtk
+    from PySide6 import QtWidgets, QtCore
 except ImportError as e:                                       # pragma: no cover
-    raise ImportError("The click window needs:  pip install PySide6 pyvistaqt pyvista") from e
+    raise ImportError("The click window needs:  pip install PySide6-Essentials pyqtgraph PyOpenGL") from e
 
-from .mesh import Mesh
+from fe_tool.mesh import TetMesh as Mesh
 from .model import BoundaryConditions
-from .session import PickerSession, FACE, POINT
-from .viz import surface_polydata, setup_geometry, draw_pieces
+from .session import PickerSession, FACE, FLAT, POINT
+from .viz import MeshView, setup_geometry, face_colors, face_groups, qt_app
 from .io import load_mesh, save_bc_arrays
 
-BASE_COLORS = ["#c9d6e8", "#f2dcc3", "#e9c9ca", "#cfe3e1", "#cfe5cb", "#f3ebc4", "#dccfe3", "#f7dde0"]
 TINTS = {"constraint": "#7fa8ff", "point_force": "#ff9a76", "face_force": "#ff9a76",
          "traction": "#ff9a76", "pressure": "#7fd08c"}
-PICKED = "#ffd60a"
-CLICK_PIXELS = 4          # moving the mouse more than this between press and release = rotating, not clicking
-
-
-def _rgb(hex_color):
-    h = hex_color.lstrip("#")
-    return [int(h[i:i + 2], 16) for i in (0, 2, 4)]
+USER_ROLE = QtCore.Qt.ItemDataRole.UserRole
 
 
 def _spin(suffix, lo=-1e9, hi=1e9, decimals=3):
@@ -52,15 +44,13 @@ class PickerWindow(QtWidgets.QMainWindow):
         self.setWindowTitle(title)
         central = QtWidgets.QWidget()
         layout = QtWidgets.QHBoxLayout(central)
-        self.plotter = QtInteractor(central)
-        layout.addWidget(self.plotter.interactor, 1)
+        self.view = MeshView(session.mesh)
+        self.view.clicked.connect(self.click_at)
+        self.view.set_outlines(face_groups(session.mesh, session.faces))
+        layout.addWidget(self.view, 1)
         layout.addWidget(self._build_panel(), 0)
         self.setCentralWidget(central)
         self.resize(1300, 780)
-        self._overlay_names = []
-        self._press = None
-        self._setup_scene()
-        self._install_click_handler()
         self.refresh()
 
     # ------------------------------------------------------------------ panel
@@ -73,12 +63,23 @@ class PickerWindow(QtWidgets.QMainWindow):
         pick_l = QtWidgets.QVBoxLayout(pick_box)
         row = QtWidgets.QHBoxLayout()
         self.face_radio = QtWidgets.QRadioButton("Face")
+        self.flat_radio = QtWidgets.QRadioButton("Flat area")
+        self.flat_radio.setToolTip("Only the flat part you click, e.g. a beam tip that blends into a rounded corner")
         self.point_radio = QtWidgets.QRadioButton("Point")
         self.face_radio.setChecked(True)
-        self.face_radio.toggled.connect(self._mode_changed)
-        row.addWidget(self.face_radio)
-        row.addWidget(self.point_radio)
+        for radio in (self.face_radio, self.flat_radio, self.point_radio):
+            radio.toggled.connect(self._mode_changed)
+            row.addWidget(radio)
         row.addStretch(1)
+        pick_l.addLayout(row)
+        row = QtWidgets.QHBoxLayout()
+        self.edges_check = QtWidgets.QCheckBox("Show mesh")
+        self.edges_check.toggled.connect(self.view.show_mesh_edges)
+        row.addWidget(self.edges_check)
+        row.addStretch(1)
+        reset = QtWidgets.QPushButton("Reset view")
+        reset.clicked.connect(self.view.reset_camera)
+        row.addWidget(reset)
         pick_l.addLayout(row)
         self.pick_label = QtWidgets.QLabel()
         self.pick_label.setWordWrap(True)
@@ -110,7 +111,7 @@ class PickerWindow(QtWidgets.QMainWindow):
         page = QtWidgets.QWidget(); form = QtWidgets.QFormLayout(page); form.setContentsMargins(0, 0, 0, 0)
         self.disp_checks, self.disp_spins = {}, {}
         for d in "xyz":
-            c = QtWidgets.QCheckBox(f"{d.upper()}"); s = _spin(" mm", decimals=4)
+            c = QtWidgets.QCheckBox(d.upper()); s = _spin(" mm", decimals=4)
             s.setEnabled(False); c.toggled.connect(s.setEnabled)
             self.disp_checks[d], self.disp_spins[d] = c, s
             form.addRow(c, s)
@@ -151,11 +152,11 @@ class PickerWindow(QtWidgets.QMainWindow):
 
         self.status_label = QtWidgets.QLabel()
         self.status_label.setWordWrap(True)
-        self.status_label.setTextFormat(QtCore.Qt.RichText)
+        self.status_label.setTextFormat(QtCore.Qt.TextFormat.RichText)
         col.addWidget(self.status_label)
 
         row = QtWidgets.QHBoxLayout()
-        export = QtWidgets.QPushButton("Save for solver\u2026"); export.clicked.connect(self._export_dialog)
+        export = QtWidgets.QPushButton("Save for solver…"); export.clicked.connect(self._export_dialog)
         close = QtWidgets.QPushButton("Close"); close.clicked.connect(self.close)
         row.addWidget(export); row.addWidget(close)
         col.addLayout(row)
@@ -166,88 +167,25 @@ class PickerWindow(QtWidgets.QMainWindow):
         self._type_changed()
         return panel
 
-    # ------------------------------------------------------------------ 3D scene
-    def _setup_scene(self):
-        mesh = self.session.mesh
-        self._base_rgb = np.zeros((len(mesh.boundary_triangles), 3), dtype=np.uint8)
-        for f in self.session.faces:
-            self._base_rgb[f.tri_ids] = _rgb(BASE_COLORS[(f.id - 1) % len(BASE_COLORS)])
-        self.surface = surface_polydata(mesh)
-        self.surface.cell_data["rgb"] = self._base_rgb.copy()
-        self.base_actor = self.plotter.add_mesh(
-            self.surface, scalars="rgb", rgb=True, show_edges=True, edge_color="#777777",
-            line_width=0.6, name="base", show_scalar_bar=False)
-        self.plotter.add_axes()
-        self.plotter.view_isometric()
-
-    def _recolor(self):
-        mesh, s = self.session.mesh, self.session
-        rgb = self._base_rgb.copy()
-        for item in s.bcs.items:
-            ids = item.selection.triangle_ids(mesh) if item.kind != "point_force" else []
-            if len(ids):
-                rgb[ids] = _rgb(TINTS[item.kind])
-        if s.picked_face is not None:
-            rgb[s.picked_face.tri_ids] = _rgb(PICKED)
-        self.surface.cell_data["rgb"] = rgb
-        self.surface.Modified()
-
-    def _draw_overlays(self):
-        for name in self._overlay_names:
-            self.plotter.remove_actor(name, render=False)
-        pieces = setup_geometry(self.session.bcs)
-        self._overlay_names = draw_pieces(self.plotter, pieces, prefix="bc", tint_faces=False)
-        if self.session.picked_node is not None:
-            import pyvista as pv
-            self.plotter.add_mesh(pv.PolyData(self.session.mesh.nodes[[self.session.picked_node]]),
-                                  color=PICKED, point_size=18, render_points_as_spheres=True,
-                                  name="pickpoint", reset_camera=False)
-            self._overlay_names.append("pickpoint")
-
     # ------------------------------------------------------------------ clicking
-    def _install_click_handler(self):
-        self._picker = vtk.vtkCellPicker()
-        self._picker.SetTolerance(0.0005)
-        self._picker.PickFromListOn()
-        self._picker.AddPickList(self.base_actor)
-        iren = self.plotter.iren
-        iren.add_observer("LeftButtonPressEvent", self._on_press)
-        iren.add_observer("LeftButtonReleaseEvent", self._on_release)
-
-    def _mouse_position(self):
-        return self.plotter.iren.interactor.GetEventPosition()      # (x, y) in pixels, origin bottom-left
-
-    def _on_press(self, _obj, _event):
-        self._press = self._mouse_position()
-
-    def _on_release(self, _obj, _event):
-        if self._press is None:
-            return
-        px, py = self._press
-        x, y = self._mouse_position()
-        self._press = None
-        if (x - px) ** 2 + (y - py) ** 2 > CLICK_PIXELS ** 2:
-            return                                              # the mouse moved: that was a rotation
-        self.click_at(x, y)
-
     def click_at(self, x, y):
-        """A click at screen pixel (x, y) (origin bottom-left, as VTK reports it)."""
-        if self._picker.Pick(x, y, 0, self.plotter.renderer) and self._picker.GetCellId() >= 0:
-            self.handle_pick(self._picker.GetCellId(), self._picker.GetPickPosition())
-        else:
-            self.session.clear_pick()
-            self._say("Nothing there. Click on the part.")
-            self.refresh()
-
-    def handle_pick(self, tri_id, point):
-        self._say(self.session.pick_triangle(int(tri_id), point))
+        """A click at widget pixel (x, y), origin top-left."""
+        self._say(self.session.pick_ray(*self.view.ray_at(x, y)))
         self.refresh()
 
+    def click_world(self, xyz):
+        """Click wherever 3D point xyz is drawn on screen (for tests and scripted demos)."""
+        self.click_at(*self.view.screen_point(xyz))
+
     # ------------------------------------------------------------------ actions
-    def _mode_changed(self):
-        self.session.set_mode(FACE if self.face_radio.isChecked() else POINT)
-        self._say("Click a face." if self.session.mode == FACE else
-                  "Click near a corner of the mesh to pick that point.")
+    def _mode_changed(self, checked=True):
+        if not checked:
+            return                                  # the radio being switched off; its partner handles it
+        mode = FACE if self.face_radio.isChecked() else FLAT if self.flat_radio.isChecked() else POINT
+        self.session.set_mode(mode)
+        self._say({FACE: "Click a face: the whole face is selected.",
+                   FLAT: "Click a flat area: only the flat part around the click is selected.",
+                   POINT: "Click near a node of the mesh to pick that point."}[mode])
         self.refresh()
 
     def _type_changed(self):
@@ -255,8 +193,8 @@ class PickerWindow(QtWidgets.QMainWindow):
         self._update_force_label()
 
     def _update_force_label(self):
-        self.force_label.setText("TOTAL force on the whole face (spread over its area)."
-                                 if self.session.mode == FACE else "Force on the selected point.")
+        self.force_label.setText("Force on the selected point." if self.session.mode == POINT
+                                 else "TOTAL force on the whole selection (spread over its area).")
 
     def _apply(self):
         s, kind = self.session, self.type_combo.currentIndex()
@@ -282,7 +220,7 @@ class PickerWindow(QtWidgets.QMainWindow):
         if row is None:
             self._say("Select an entry in the list first.", error=True)
             return
-        self.session.remove(row.data(QtCore.Qt.UserRole))
+        self.session.remove(row.data(USER_ROLE))
         self._say("Deleted.")
         self.refresh()
 
@@ -314,25 +252,24 @@ class PickerWindow(QtWidgets.QMainWindow):
         self.list.clear()
         for item in s.bcs.items:
             entry = QtWidgets.QListWidgetItem(item.label)
-            entry.setData(QtCore.Qt.UserRole, item.id)
+            entry.setData(USER_ROLE, item.id)
             self.list.addItem(entry)
         warnings = s.warnings()
-        lines = [s.totals_text()] + [f'<span style="color:#b26a00;">\u26a0 {w}</span>' for w in warnings]
+        lines = [s.totals_text()] + [f'<span style="color:#b26a00;">⚠ {w}</span>' for w in warnings]
         if not warnings:
-            lines.append('<span style="color:#2e7d32;">\u2713 Setup looks complete.</span>')
+            lines.append('<span style="color:#2e7d32;">✓ Setup looks complete.</span>')
         self.status_label.setText("<br>".join(lines))
-        self._recolor()
-        self._draw_overlays()
-        self.plotter.render()
-
-    def closeEvent(self, event):
-        self.plotter.close()
-        super().closeEvent(event)
+        picked = s.picked_face.tri_ids if s.picked_face is not None else None
+        self.view.set_face_colors(face_colors(s.mesh, s.faces, s.bcs, TINTS, picked))
+        self.view.clear_overlays()
+        self.view.draw_pieces(setup_geometry(s.bcs))
+        if s.picked_node is not None:
+            self.view.add_points(s.mesh.nodes[[s.picked_node]], "#ffd60a", size=16)
 
 
 def run(mesh: Mesh, bcs: BoundaryConditions = None, title="Boundary conditions: click a face"):
     """Open the window on `mesh`. Blocks until it is closed, then returns the BoundaryConditions."""
-    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv)
+    app = qt_app()
     window = PickerWindow(PickerSession(mesh, bcs), title)
     window.show()
     app.exec()
@@ -342,7 +279,7 @@ def run(mesh: Mesh, bcs: BoundaryConditions = None, title="Boundary conditions: 
 def main(argv=None):
     import argparse
     ap = argparse.ArgumentParser(description="Click faces to add boundary conditions to a mesh.")
-    ap.add_argument("mesh", help="mesh file: .npz (nodes + elements), .vtu, .vtk, or .msh (needs meshio)")
+    ap.add_argument("mesh", help="the .inp file the mesher wrote (or an .npz with nodes and Tet10 elements)")
     ap.add_argument("--out", help="save fixed_dofs, fixed_values, f to this .npz when the window is closed")
     args = ap.parse_args(argv)
     bcs = run(load_mesh(args.mesh))
