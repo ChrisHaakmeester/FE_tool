@@ -13,7 +13,9 @@ Pipeline
         *NSET / *ELSET / *SURFACE     boundary patches            (output 3)
 
 Run with no arguments for the GUI, or from the command line:
-    python stl_to_inp.py part.stl --size 5 --stl-unit mm --out-unit m -o part.inp
+    python -m fe_tool.mesher.stl_to_inp part.stl --size 5 --stl-unit mm --out-unit mm -o part.inp
+
+To read the result back:  fe_tool.mesher.inp.read_inp("part.inp") -> TetMesh (0-based).
 """
 
 import argparse
@@ -37,6 +39,61 @@ ABQ_TET10_EDGES = [(0, 1), (1, 2), (2, 0), (0, 3), (1, 3), (2, 3)]
 
 # Abaqus C3D10 face numbering, by corner nodes (0-based)
 ABQ_TET_FACES = {"S1": (0, 1, 2), "S2": (0, 3, 1), "S3": (1, 3, 2), "S4": (2, 3, 0)}
+
+
+class StlError(ValueError):
+    """The STL cannot be meshed. The message says why, in words a user can act on."""
+
+
+# ----------------------------------------------------------------------------
+# Reading and checking the STL before gmsh sees it
+# ----------------------------------------------------------------------------
+def read_stl(path):
+    """(T, 3, 3) float array: the 3 corners of each triangle. Reads binary and ASCII STL."""
+    data = open(path, "rb").read()
+    if len(data) >= 84:
+        n = int(np.frombuffer(data[80:84], dtype="<u4")[0])
+        if len(data) == 84 + 50 * n:                      # binary: the size matches the triangle count
+            rec = np.dtype([("normal", "<f4", 3), ("v", "<f4", (3, 3)), ("attr", "<u2")])
+            return np.frombuffer(data, dtype=rec, count=n, offset=84)["v"].astype(float)
+    try:
+        text = data.decode("ascii")
+    except UnicodeDecodeError:
+        raise StlError(f"{os.path.basename(path)} is not a valid STL file (neither binary nor text)") from None
+    v = [line.split()[1:4] for line in text.splitlines() if line.strip().lower().startswith("vertex")]
+    if len(v) % 3:
+        raise StlError(f"{os.path.basename(path)}: the text STL is cut off (vertex count is not a multiple of 3)")
+    return np.array(v, dtype=float).reshape(-1, 3, 3)
+
+
+def check_stl(path):
+    """Raise StlError unless the STL is a closed surface that can be filled with elements.
+    Returns (number of triangles, enclosed volume in STL units^3)."""
+    name = os.path.basename(path)
+    tris = read_stl(path)
+    if len(tris) == 0:
+        raise StlError(f"{name} has no triangles")
+    pts = tris.reshape(-1, 3)
+    span = np.linalg.norm(pts.max(0) - pts.min(0))
+    # STL stores every corner separately; merge corners that are the same point
+    _, ids = np.unique(np.round(pts / (span * 1e-9)), axis=0, return_inverse=True)
+    t = ids.reshape(-1, 3)
+    t = t[(t[:, 0] != t[:, 1]) & (t[:, 1] != t[:, 2]) & (t[:, 0] != t[:, 2])]   # drop zero-area slivers
+    edges = np.sort(np.concatenate([t[:, [0, 1]], t[:, [1, 2]], t[:, [2, 0]]]), axis=1)
+    uniq, counts = np.unique(edges, axis=0, return_counts=True)
+    n_open, n_multi = int((counts == 1).sum()), int((counts > 2).sum())
+    if n_open or n_multi:
+        msg = [f"{name} is not a closed surface, so the inside cannot be filled with elements."]
+        if n_open:
+            where = pts[np.flatnonzero(ids == uniq[counts == 1][0, 0])[0]]
+            msg.append(f"It has {n_open} open edge(s) (a hole in the skin), e.g. near "
+                       f"({where[0]:.4g}, {where[1]:.4g}, {where[2]:.4g}).")
+        if n_multi:
+            msg.append(f"It has {n_multi} edge(s) shared by more than 2 triangles (touching or overlapping bodies).")
+        msg.append("Repair it in the CAD program (export a single solid body) or with a mesh-repair tool.")
+        raise StlError(" ".join(msg))
+    volume = abs(np.einsum("ij,ij->i", tris[:, 0], np.cross(tris[:, 1], tris[:, 2])).sum()) / 6.0
+    return len(tris), volume
 
 
 # ----------------------------------------------------------------------------
@@ -71,6 +128,7 @@ def mesh_stl(stl_path, elem_size, scale, feature_angle_deg=40.0, log=print,
       nodes    (N,3) float  - coordinates in output units, row i = node i+1
       elements (E,10) int   - 1-based node ids, Abaqus C3D10 order
       patches  {patch_id: dict(faces=[(elem_id, 'S#'), ...], nodes=set, area, centroid, normal)}
+      quality  (E,) float   - scaled Jacobian of each element (1 = perfect)
     """
     gmsh.initialize(interruptible=False)
     try:
@@ -100,6 +158,9 @@ def mesh_stl(stl_path, elem_size, scale, feature_angle_deg=40.0, log=print,
         gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 1)
         gmsh.option.setNumber("Mesh.Algorithm3D", 1)        # Delaunay
         gmsh.option.setNumber("Mesh.Optimize", 1)
+        # Netgen's optimizer removes most flat "sliver" elements (tested: thin tube
+        # min quality 0.016 -> 0.22, plate hole 0.035 -> 0.32) for ~1.5x the time.
+        gmsh.option.setNumber("Mesh.OptimizeNetgen", 1)
         gmsh.option.setNumber("Mesh.ElementOrder", 2)       # quadratic
         # Put mid-side nodes on straight edges. STL facets are flat, and this
         # avoids distorted/inverted Tet10s from surface reparametrization.
@@ -116,10 +177,12 @@ def mesh_stl(stl_path, elem_size, scale, feature_angle_deg=40.0, log=print,
         tag_to_id = {int(t): i + 1 for i, t in enumerate(tags)}
 
         # ---- elements ------------------------------------------------------
-        _, enodes = gmsh.model.mesh.getElementsByType(GMSH_TET10)
+        etags, enodes = gmsh.model.mesh.getElementsByType(GMSH_TET10)
         if len(enodes) == 0:
-            raise RuntimeError("gmsh produced no Tet10 elements "
-                               "(is the STL closed / watertight?)")
+            raise StlError("gmsh could not fill the part with elements. Check that the STL is a single "
+                           "closed solid, or try a smaller element size.")
+        # Scaled Jacobian quality, 1 = perfect, near 0 = flat sliver
+        quality = np.asarray(gmsh.model.mesh.getElementQualities(etags, "minSICN"))
         enodes = enodes.reshape(-1, 10)[:, gmsh_to_abaqus_tet10_perm()]
         elements = np.vectorize(tag_to_id.get)(enodes).astype(np.int64)
 
@@ -141,8 +204,9 @@ def mesh_stl(stl_path, elem_size, scale, feature_angle_deg=40.0, log=print,
         log(f"Reoriented {n_flipped} element(s) to positive volume")
 
     patches = merge_patches(build_surfaces(coords, elements, patch_tris),
-                            feature_angle_deg)
-    return {"nodes": coords, "elements": elements, "patches": patches}
+                            coords, elements, feature_angle_deg)
+    return {"nodes": coords, "elements": elements, "patches": patches,
+            "quality": quality}
 
 
 def tet_volumes(nodes, elements):
@@ -199,10 +263,13 @@ def build_surfaces(nodes, elements, patch_tris):
     return patches
 
 
-def merge_patches(patches, feature_angle_deg):
-    """gmsh splits concave faces (e.g. an L-shaped end cap) into several pieces
-    so they can be parametrized. Merge patches that share an edge and whose
-    average normals are within the feature angle, then renumber 1..K."""
+def merge_patches(patches, nodes, elements, feature_angle_deg):
+    """gmsh cuts surfaces into pieces it can parametrize: a hole wall or a
+    cylinder into halves, an L-shaped end cap into two. Join neighbouring
+    pieces again when the surface is smooth where they meet, i.e. every pair of
+    triangles across the shared edge differs by less than the feature angle.
+    So faces end up separated only by creases sharper than the feature angle.
+    Then renumber 1..K."""
     ids = list(patches)
     parent = {i: i for i in ids}
 
@@ -212,15 +279,30 @@ def merge_patches(patches, feature_angle_deg):
             i = parent[i]
         return i
 
+    # outward unit normal of every boundary face, and the patches on each corner edge
+    edge_sides = {}
+    for pid, p in patches.items():
+        for eid, fname in p["faces"]:
+            corner = [int(elements[eid - 1][i]) for i in ABQ_TET_FACES[fname]]
+            a, b, c = nodes[np.array(corner) - 1]
+            n = -np.cross(b - a, c - a)
+            n /= np.linalg.norm(n)
+            for u, v in ((0, 1), (1, 2), (2, 0)):
+                edge = (min(corner[u], corner[v]), max(corner[u], corner[v]))
+                edge_sides.setdefault(edge, []).append((pid, n))
+
+    # sharpest crease (smallest cosine) along the seam between each pair of patches
+    seam_cos = {}
+    for sides in edge_sides.values():
+        if len(sides) == 2 and sides[0][0] != sides[1][0]:
+            (pa, na), (pb, nb) = sides
+            key = (min(pa, pb), max(pa, pb))
+            seam_cos[key] = min(seam_cos.get(key, 1.0), float(na @ nb))
+
     cos_tol = math.cos(math.radians(feature_angle_deg))
-    unit = {i: patches[i]["wnorm"] / (np.linalg.norm(patches[i]["wnorm"]) or 1.0)
-            for i in ids}
-    for a_i, a in enumerate(ids):
-        for b in ids[a_i + 1:]:
-            # a shared Tri6 edge means >= 3 shared nodes
-            if (len(patches[a]["nodes"] & patches[b]["nodes"]) >= 3
-                    and unit[a] @ unit[b] > cos_tol):
-                parent[find(b)] = find(a)
+    for (a, b), c in seam_cos.items():
+        if c > cos_tol:
+            parent[find(b)] = find(a)
 
     groups = {}
     for i in ids:
@@ -313,12 +395,26 @@ def run(stl, size, stl_unit, out_unit, out_path=None, angle=40.0, log=print,
         show_gui=False):
     scale = UNITS[stl_unit] / UNITS[out_unit]
     out_path = out_path or os.path.splitext(stl)[0] + ".inp"
+    n_tris, stl_volume = check_stl(stl)
+    stl_volume *= scale ** 3
+    log(f"STL: {n_tris} triangles, closed surface, volume {stl_volume:.6g} {out_unit}^3")
     mesh = mesh_stl(stl, size, scale, angle, log=log, show_gui=show_gui)
     vol = tet_volumes(mesh["nodes"], mesh["elements"])
+    change = 100 * (vol.sum() - stl_volume) / stl_volume
+    mesh["stl_volume"] = stl_volume
     log(f"{len(mesh['nodes'])} nodes, {len(mesh['elements'])} C3D10 elements, "
         f"{len(mesh['patches'])} surface patches")
-    log(f"Total volume {vol.sum():.6g} {out_unit}^3, "
+    log(f"Total volume {vol.sum():.6g} {out_unit}^3 ({change:+.2f}% vs the STL), "
         f"min element volume {vol.min():.3g}")
+    if abs(change) > 0.5:
+        log("  Note: the mesh is coarser than the STL facets on curved surfaces, so it cuts corners. "
+            "A smaller element size follows curves more closely.")
+    q = mesh["quality"]
+    log(f"Element quality (scaled Jacobian, 1 = perfect): min {q.min():.3f}, "
+        f"{int((q < 0.1).sum())} element(s) below 0.1")
+    if (q < 0.1).any():
+        log("  Note: elements below 0.1 are very flat and can make stresses there inaccurate. "
+            "Sharp edges (e.g. a trailing edge) cause them; a smaller element size helps.")
     for pid, p in mesh["patches"].items():
         c, n = p["centroid"], p["normal"]
         log(f"  SURF_{pid}: {len(p['faces'])} faces, area {p['area']:.4g}, "
@@ -434,9 +530,14 @@ def main():
     ap.add_argument("-o", "--output")
     ap.add_argument("--view", action="store_true", help="open gmsh viewer")
     a = ap.parse_args()
-    run(a.stl, a.size, a.stl_unit, a.out_unit, a.output, a.angle,
-        show_gui=a.view)
+    try:
+        run(a.stl, a.size, a.stl_unit, a.out_unit, a.output, a.angle,
+            show_gui=a.view)
+    except (StlError, FileNotFoundError) as err:
+        print(f"ERROR: {err}", file=sys.stderr)
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
