@@ -12,7 +12,7 @@ from fe_tool.bc import (BoundaryConditions, select_plane, select_box, select_sph
                         select_nodes, find_faces, get_face, select_face)
 from fe_tool.bc.loads import traction_to_nodal
 from fe_tool.mesh import TetMesh
-from fe_tool.sample_meshes import make_box_mesh, l_bracket
+from fe_tool.sample_meshes import make_box_mesh, l_bracket, beam
 
 CUBE = make_box_mesh((10, 10, 10), (1, 1, 1))
 
@@ -274,3 +274,46 @@ def test_named_surfaces_become_faces_with_their_numbers():
     faces = find_faces(m)
     assert [(f.id, f.name, f.direction) for f in faces] == [(2, "SURF_2", "+x"), (7, "SURF_7", "-x")]
     assert np.isclose(get_face(faces, 7).area, 100)
+
+
+# --- display helpers (smooth load arrows, labels, arrow heads) ---------------------------------
+def test_even_sample_spreads_points():
+    from fe_tool.bc.viz import even_sample
+    g = np.stack(np.meshgrid(np.arange(100.0), np.arange(100.0), [0.0]), axis=-1).reshape(-1, 3)
+    k = even_sample(g, area=100.0 * 100.0, n=25)
+    assert 15 <= len(k) <= 40 and len(set(k.tolist())) == len(k)
+    picked = g[k]
+    gaps = np.linalg.norm(picked[:, None] - picked[None], axis=2) + 1e9 * np.eye(len(k))
+    assert gaps.min(axis=1).min() > 8.0                   # no two arrows bunched together
+    assert len(even_sample(g[:10], 1e4, 25)) == 10        # fewer points than asked: keep them all
+
+
+def test_smooth_arrows_are_even_and_sum_matches_direction():
+    from fe_tool.bc.viz import setup_geometry, SMOOTH
+    m = beam(60.0, 10.0, 10.0, cell=2.5)
+    bcs = BoundaryConditions(m)
+    bcs.fix(select_plane(m, "x", 0.0))
+    bcs.face_force(select_plane(m, "x", 60.0), (0.0, 0.0, -100.0))
+    bcs.pressure(select_plane(m, "z", 10.0), 1.0)
+    pieces = {p["kind"]: p for p in setup_geometry(bcs, 0.1, style=SMOOTH, arrows_per_load=10)}
+    tips, vec = pieces["face_force"]["arrows"]
+    assert 4 <= len(tips) <= 16
+    assert np.allclose(np.linalg.norm(vec, axis=1), np.linalg.norm(vec[0]))      # uniform load, equal arrows
+    assert np.allclose(vec / np.linalg.norm(vec, axis=1)[:, None], [0, 0, -1])
+    tips_p, vec_p = pieces["pressure"]["arrows"]
+    assert np.allclose(vec_p[:, 2] / np.linalg.norm(vec_p, axis=1), -1)          # pushes into the top face
+    assert np.all(tips_p[:, 2] >= 10.0)                                          # ends on (just above) it
+    assert pieces["face_force"]["text"].startswith("F = 100 N")
+    assert pieces["pressure"]["text"] == "p = 1 MPa"
+    assert pieces["constraint"]["text"] == "Fixed x, y, z"
+    assert len(pieces["constraint"]["points"]) < len(select_plane(m, "x", 0.0))  # markers thinned
+
+
+def test_arrow_heads_point_at_tips():
+    from fe_tool.bc.viz import arrow_heads
+    tips = np.array([[0.0, 0, 0], [5.0, 5, 5]])
+    dirs = np.array([[0.0, 0, 1], [1.0, 0, 0]])
+    verts, faces = arrow_heads(tips, dirs, np.array([2.0, 1.0]), np.array([0.5, 0.25]), segments=8)
+    assert verts.shape == (2 * 10, 3) and faces.shape == (2 * 16, 3)
+    assert np.allclose(verts[0], tips[0]) and np.allclose(verts[1], [0, 0, -2])     # point and base centre
+    assert np.allclose(verts[10], tips[1]) and np.allclose(verts[11], [4, 5, 5])

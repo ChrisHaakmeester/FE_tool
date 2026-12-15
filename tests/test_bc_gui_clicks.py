@@ -143,3 +143,42 @@ def test_modified_beam_clamp_root_and_load_flat_tip(app, modified_beam, tmp_path
         win.view.grabFramebuffer().save(str(tmp_path / "screen.png"))
     finally:
         win.close()
+
+
+def test_display_options(app):
+    from PySide6 import QtGui
+    from fe_tool.bc import select_plane
+    from fe_tool.bc.viz import NODAL
+    session = PickerSession(l_bracket())
+    m = session.mesh
+    session.bcs.fix(select_plane(m, "x", 0.0))
+    session.bcs.face_force(select_plane(m, "x", 60.0), (0, 0, -100.0))
+    w = PickerWindow(session)
+    w.show()
+    app.processEvents()
+    # Show mesh really draws the element edges, and hides them again
+    assert w.view._mesh_lines is None
+    w.edges_check.setChecked(True)
+    assert w.view._mesh_lines is not None and w.view._mesh_lines.visible()
+    w.edges_check.setChecked(False)
+    assert not w.view._mesh_lines.visible()
+    # coloured, labelled axes in the corner: X red, Y green, Z blue
+    labels = {a[0]: a[1] for a in w.view.axes_screen()}
+    assert labels == {"X": "#d62728", "Y": "#2ca02c", "Z": "#1f5fd6"}
+    img = w.view.grabFramebuffer()
+    r = img.devicePixelRatio()
+    corner = [QtGui.QColor(img.pixel(int(x * r), int(y * r))) for x in range(10, 130, 3)
+              for y in range(w.view.height() - 130, w.view.height() - 5, 3)]
+    assert any(c.red() > 180 and c.green() < 90 for c in corner)              # some red axis pixels
+    # arrow settings redraw the view
+    n_before = len(w.view._overlays)
+    w.labels_check.setChecked(False)
+    assert len(w.view._overlays) < n_before
+    w.style_combo.setCurrentIndex(w.style_combo.findData(NODAL))
+    assert not w.count_spin.isEnabled()
+    w.size_slider.setValue(20)
+    assert "20%" in w.size_label.text()
+    # the Close button has the green tick and closes the window
+    assert not w.close_button.icon().isNull()
+    w.close_button.click()
+    assert not w.isVisible()

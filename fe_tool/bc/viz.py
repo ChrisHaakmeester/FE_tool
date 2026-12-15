@@ -11,6 +11,7 @@ import numpy as np
 
 from fe_tool.mesh import TetMesh as Mesh
 from .model import BoundaryConditions
+from . import loads
 
 COLORS = {"constraint": "#2f6fdf", "point_force": "#d62728", "face_force": "#ff5a1f",
           "traction": "#ff8c00", "pressure": "#2e8b57"}
@@ -23,27 +24,156 @@ def rgba(hex_color, alpha=1.0):
     return [int(h[i:i + 2], 16) / 255 for i in (0, 2, 4)] + [alpha]
 
 
-def setup_geometry(bcs: BoundaryConditions, arrow_fraction: float = 0.15) -> list:
+SMOOTH, NODAL = "smooth", "nodal"
+
+
+def even_sample(points, area, n):
+    """Indices of about `n` of `points` (e.g. triangle centres) spread evenly over a surface of total
+    `area`: the points are binned in a grid of cubes of side sqrt(area / n), and in each occupied cube
+    the point nearest its centre is kept."""
+    points = np.asarray(points, float)
+    if len(points) <= n or area <= 0:
+        return np.arange(len(points))
+    h = np.sqrt(area / n)
+    lo = points.min(axis=0)
+    cells = np.floor((points - lo) / h).astype(np.int64)
+    dist = np.linalg.norm(points - (lo + (cells + 0.5) * h), axis=1)
+    _, group = np.unique(cells, axis=0, return_inverse=True)
+    group = group.ravel()
+    order = np.lexsort((dist, group))
+    first = np.flatnonzero(np.r_[True, group[order][1:] != group[order][:-1]])
+    return np.sort(order[first])
+
+
+def _fmt(v):
+    return f"{v:.4g}"
+
+
+def item_text(item) -> str:
+    """Short label drawn next to a condition, e.g. 'F = 1000 N' or 'Fixed x, y, z'."""
+    v = item.values
+    if item.kind == "constraint":
+        set_dirs = [d for d in "xyz" if v[d] is not None]
+        if all(v[d] == 0 for d in set_dirs):
+            return "Fixed " + ", ".join(set_dirs)
+        return "u " + ", ".join(f"{d} = {_fmt(v[d])}" for d in set_dirs) + " mm"
+    if item.kind in ("point_force", "face_force"):
+        f = v["force"]
+        each = " each" if item.kind == "point_force" and not v["split"] and len(item.selection) > 1 else ""
+        return f"F = {_fmt(np.linalg.norm(f))} N{each} ({_fmt(f[0])}, {_fmt(f[1])}, {_fmt(f[2])})"
+    if item.kind == "traction":
+        return f"t = {_fmt(np.linalg.norm(v['traction']))} MPa"
+    return f"p = {_fmt(v['p'])} MPa"
+
+
+def _surface_tractions(bcs, item):
+    """Triangles (T, 6), centres (T, 3), outward normals (T, 3), areas (T,), force per area (T, 3)."""
+    mesh = bcs.mesh
+    tris = item.selection.triangles(mesh)
+    area, normal = loads.triangle_areas_and_normals(mesh.nodes, tris)
+    centre = mesh.nodes[tris[:, :3]].mean(axis=1)
+    if item.kind == "face_force":
+        t = np.tile(item.values["force"] / area.sum(), (len(tris), 1))
+    elif item.kind == "traction":
+        t = np.tile(item.values["traction"], (len(tris), 1))
+    else:
+        t = -item.values["p"] * normal
+    return tris, centre, normal, area, t
+
+
+def setup_geometry(bcs: BoundaryConditions, arrow_fraction: float = 0.15, style: str = NODAL,
+                   arrows_per_load: int = 40) -> list:
     """Drawable pieces for every boundary condition: a list of dicts with
-    id, kind, color, label, points (node xyz), tri_ids (surface triangles to tint, or None),
-    arrows (origins, vectors) or None. The longest arrow is `arrow_fraction` of the part size."""
+    id, kind, color, label, text (short label), label_pos (where to draw it),
+    points (marker xyz), tri_ids (surface triangles to tint, or None),
+    arrows (tips, vectors) or None, head (arrow-head length, scalar or per arrow) or None.
+
+    style NODAL : an arrow on every node with a force, its length in proportion to that nodal force
+                  (the longest is `arrow_fraction` of the part size). Exactly what the solver gets,
+                  but patchy: Tet10 faces put no force on corner nodes, only on mid-side nodes.
+    style SMOOTH: about `arrows_per_load` arrows spread evenly over each loaded surface, showing the
+                  load per area, so a uniform load looks uniform. Arrows are `arrow_fraction` of the
+                  part size, but at most 6 x `arrow_fraction` of the loaded area's own size, so a
+                  load on a small hole stays near the hole. Pulling loads start at the surface;
+                  pushing loads end on it. Support markers are thinned out the same way."""
     mesh = bcs.mesh
     span = np.linalg.norm(mesh.nodes.max(axis=0) - mesh.nodes.min(axis=0))
-    forces = {it.id: bcs.item_force(it).reshape(-1, 3) for it in bcs.items if it.kind != "constraint"}
-    biggest = max([np.linalg.norm(v, axis=1).max() for v in forces.values()] + [0.0])
+    L = span * arrow_fraction
     pieces = []
+    if style == NODAL:
+        forces = {it.id: bcs.item_force(it).reshape(-1, 3) for it in bcs.items if it.kind != "constraint"}
+        biggest = max([np.linalg.norm(v, axis=1).max() for v in forces.values()] + [0.0])
     for it in bcs.items:
+        pts = mesh.nodes[it.selection.node_ids]
         piece = {"id": it.id, "kind": it.kind, "color": COLORS[it.kind], "label": it.label,
-                 "points": mesh.nodes[it.selection.node_ids], "tri_ids": None, "arrows": None}
+                 "text": item_text(it), "label_pos": pts.mean(axis=0),
+                 "points": pts, "tri_ids": None, "arrows": None, "head": None}
         if it.kind != "point_force":
             ids = it.selection.triangle_ids(mesh)
             piece["tri_ids"] = ids if len(ids) else None
-        if it.kind != "constraint" and biggest > 0:
-            fv = forces[it.id]
-            nz = np.flatnonzero(np.linalg.norm(fv, axis=1) > 0)
-            piece["arrows"] = (mesh.nodes[nz], fv[nz] / biggest * span * arrow_fraction)
+        surface = it.kind in ("face_force", "traction", "pressure")
+        if style == NODAL:
+            if it.kind != "constraint" and biggest > 0:
+                fv = forces[it.id]
+                nz = np.flatnonzero(np.linalg.norm(fv, axis=1) > 0)
+                piece["arrows"] = (mesh.nodes[nz], fv[nz] / biggest * L)
+                piece["head"] = 0.2 * L
+        elif surface:
+            tris, centre, normal, area, t = _surface_tractions(bcs, it)
+            k = even_sample(centre, area.sum(), arrows_per_load)
+            mag = np.linalg.norm(t[k], axis=1)
+            keep = mag > 0
+            k, mag = k[keep], mag[keep]
+            if len(k):
+                extent = np.linalg.norm(np.ptp(pts, axis=0))
+                Li = min(L, 6.0 * arrow_fraction * extent) if extent > 0 else L
+                vec = t[k] / mag.max() * Li
+                pulling = np.einsum("ij,ij->i", vec, normal[k]) > 0
+                spacing = np.sqrt(area.sum() / len(k))
+                head = min(0.3 * Li, 0.7 * spacing)
+                base = centre[k] + 0.25 * head * normal[k]      # just off the surface, so loads along
+                tips = np.where(pulling[:, None], base + vec, base)   # the face are not hidden in it
+                piece["arrows"] = (tips, vec)
+                piece["head"] = head
+                tails = tips - vec
+                piece["label_pos"] = tails.mean(axis=0) if not pulling.all() else tips.mean(axis=0)
+        elif it.kind == "point_force":
+            f = it.values["force"]
+            if np.linalg.norm(f) > 0:
+                vec = np.tile(f / np.linalg.norm(f) * 0.5 * L, (len(pts), 1))
+                piece["arrows"] = (pts, vec)
+                piece["head"] = 0.15 * L
+                piece["label_pos"] = (pts - vec).mean(axis=0)
+        else:                                                   # supports: thin out the markers
+            if piece["tri_ids"] is not None:
+                tris = it.selection.triangles(mesh)
+                area, _ = loads.triangle_areas_and_normals(mesh.nodes, tris)
+                centre = mesh.nodes[tris[:, :3]].mean(axis=1)
+                piece["points"] = centre[even_sample(centre, area.sum(), arrows_per_load)]
         pieces.append(piece)
     return pieces
+
+
+def arrow_heads(tips, directions, lengths, radii, segments=12):
+    """Cones for arrow heads: vertices (A*(segments+2), 3) and triangles (A*2*segments, 3).
+    Cone a has its point at tips[a], axis along unit directions[a]."""
+    tips, u = np.asarray(tips, float), np.asarray(directions, float)
+    A = len(tips)
+    helper = np.where(np.abs(u[:, :1]) < 0.9, [[1.0, 0, 0]], [[0, 1.0, 0]])
+    p1 = np.cross(u, helper)
+    p1 /= np.linalg.norm(p1, axis=1)[:, None]
+    p2 = np.cross(u, p1)
+    ang = 2 * np.pi * np.arange(segments) / segments
+    base = tips - np.asarray(lengths)[:, None] * u
+    ring = base[:, None, :] + np.asarray(radii)[:, None, None] * (
+        np.cos(ang)[None, :, None] * p1[:, None, :] + np.sin(ang)[None, :, None] * p2[:, None, :])
+    verts = np.concatenate([tips[:, None], base[:, None], ring], axis=1).reshape(-1, 3)
+    i = np.arange(segments)
+    j = (i + 1) % segments
+    one = np.concatenate([np.column_stack([np.zeros(segments, int), 2 + i, 2 + j]),       # sides
+                          np.column_stack([np.ones(segments, int), 2 + j, 2 + i])])       # base
+    faces = (one[None] + (segments + 2) * np.arange(A)[:, None, None]).reshape(-1, 3)
+    return verts, faces
 
 
 def _qt():
@@ -95,12 +225,61 @@ def make_mesh_view_class():
             self.surface = gl.GLMeshItem(vertexes=mesh.nodes, faces=self.tri,
                                          faceColors=np.tile(rgba("#c9d6e8"), (len(self.tri), 1)),
                                          smooth=False, shader=None, drawEdges=False,
-                                         edgeColor=(0.35, 0.35, 0.35, 0.5), glOptions="opaque")
+                                         glOptions=self._surface_gl_options())
             self.addItem(self.surface)
+            self._mesh_lines = None
+            self.show_axes = True
             self._outline = None
             self._overlays = []
             self._press = None
             self.reset_camera()
+
+        @staticmethod
+        def _surface_gl_options():
+            """Opaque, and pushed slightly away from the camera so lines drawn on the surface (mesh
+            edges, face outlines) show cleanly instead of flickering half-hidden."""
+            from OpenGL import GL
+            return {GL.GL_DEPTH_TEST: True, GL.GL_BLEND: False, GL.GL_CULL_FACE: False,
+                    GL.GL_POLYGON_OFFSET_FILL: True, "glPolygonOffset": (1.0, 1.0)}
+
+        # ---- coordinate axes (drawn in the bottom-left corner, turning with the part) ----
+        AXES = [((1, 0, 0), "#d62728", "X"), ((0, 1, 0), "#2ca02c", "Y"), ((0, 0, 1), "#1f5fd6", "Z")]
+
+        def paintGL(self, *args, **kwargs):
+            super().paintGL(*args, **kwargs)
+            if self.show_axes:
+                self._paint_axes()
+
+        def axes_screen(self, length=50.0, margin=65.0):
+            """[(label, colour, (x0, y0), (x1, y1), depth)] of the corner axes, in widget pixels."""
+            view = self.viewMatrix()
+            ox, oy = margin, self.height() - margin
+            out = []
+            for axis, color, label in self.AXES:
+                v = view.mapVector(QtGui.QVector3D(*axis))         # camera space: x right, y up, z out
+                out.append((label, color, (ox, oy), (ox + length * v.x(), oy - length * v.y()), v.z()))
+            return sorted(out, key=lambda a: a[4])                  # far axes first, near ones on top
+
+        def _paint_axes(self):
+            p = QtGui.QPainter(self)
+            p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+            font = p.font()
+            font.setBold(True)
+            font.setPointSizeF(font.pointSizeF() * 1.15)
+            p.setFont(font)
+            fm = p.fontMetrics()
+            for label, color, (x0, y0), (x1, y1), _ in self.axes_screen():
+                c = QtGui.QColor(color)
+                p.setPen(QtGui.QPen(c, 3.5, QtCore.Qt.PenStyle.SolidLine, QtCore.Qt.PenCapStyle.RoundCap))
+                p.drawLine(QtCore.QPointF(x0, y0), QtCore.QPointF(x1, y1))
+                dx, dy = x1 - x0, y1 - y0
+                d = max((dx * dx + dy * dy) ** 0.5, 1e-9)
+                tx, ty = x1 + 11 * dx / d, y1 + 11 * dy / d             # label just past the end
+                p.drawText(QtCore.QPointF(tx - fm.horizontalAdvance(label) / 2, ty + fm.ascent() / 2 - 1), label)
+            p.setPen(QtGui.QPen(QtGui.QColor("#333333"), 1))
+            p.setBrush(QtGui.QColor("#333333"))
+            p.drawEllipse(QtCore.QPointF(*self.axes_screen()[0][2]), 3, 3)
+            p.end()
 
         # ---- camera ----
         def reset_camera(self):
@@ -150,9 +329,17 @@ def make_mesh_view_class():
             self.surface.setMeshData(vertexes=self.mesh.nodes, faces=self.tri, faceColors=colors)
 
         def show_mesh_edges(self, on: bool):
-            """Draw every triangle edge (off by default: on a big part they hide the colours)."""
-            self.surface.opts["drawEdges"] = bool(on)
-            self.surface.update()
+            """Draw the element edges on the surface (off by default: on a big part they hide the colours)."""
+            if self._mesh_lines is None:
+                tri = self.tri
+                edges = np.unique(np.sort(np.concatenate([tri[:, [0, 1]], tri[:, [1, 2]], tri[:, [2, 0]]]),
+                                          axis=1), axis=0)
+                self._mesh_lines = gl.GLLinePlotItem(pos=self.mesh.nodes[edges].reshape(-1, 3),
+                                                     color=(0.15, 0.15, 0.15, 0.8), width=1.0,
+                                                     mode="lines", antialias=True)
+                self._mesh_lines.setGLOptions("translucent")
+                self.addItem(self._mesh_lines)
+            self._mesh_lines.setVisible(bool(on))
 
         def set_outlines(self, tri_group):
             """Dark lines where neighbouring surface triangles belong to different groups (faces)."""
@@ -181,27 +368,48 @@ def make_mesh_view_class():
             self.addItem(item)
             self._overlays.append(item)
 
-        def add_arrows(self, origins, vectors, color):
-            """A line for each load, ending at the node it acts on, with a dot at the tip."""
-            tips = np.asarray(origins, float)
-            tails = tips - np.asarray(vectors, float)
+        def add_arrows(self, tips, vectors, color, width=2.0, head=None):
+            """Arrows ending at `tips`, each `vectors` long: a line with a cone for the head.
+            `head` is the cone length (default a quarter of each arrow, never more than the arrow)."""
+            tips = np.asarray(tips, float)
+            vectors = np.asarray(vectors, float)
+            length = np.linalg.norm(vectors, axis=1)
+            keep = length > 0
+            tips, vectors, length = tips[keep], vectors[keep], length[keep]
+            if not len(tips):
+                return
+            head = 0.25 * length if head is None else np.minimum(np.broadcast_to(head, length.shape), 0.6 * length)
+            u = vectors / length[:, None]
+            bases = tips - head[:, None] * u
             segs = np.empty((2 * len(tips), 3))
-            segs[0::2], segs[1::2] = tails, tips
-            line = gl.GLLinePlotItem(pos=segs, color=rgba(color), width=2.5, mode="lines", antialias=True)
+            segs[0::2], segs[1::2] = tips - vectors, bases
+            line = gl.GLLinePlotItem(pos=segs, color=rgba(color), width=width, mode="lines", antialias=True)
             self.addItem(line)
             self._overlays.append(line)
-            self.add_points(tips, color, size=6)
+            verts, faces = arrow_heads(tips, u, head, 0.35 * head)
+            a, b, c = (verts[faces[:, i]] for i in range(3))
+            n = np.cross(b - a, c - a)
+            n /= np.maximum(np.linalg.norm(n, axis=1), 1e-300)[:, None]
+            light = np.array([-0.4, -0.6, 0.7]) / np.linalg.norm([-0.4, -0.6, 0.7])
+            colors = np.tile(rgba(color), (len(faces), 1))
+            colors[:, :3] *= (0.5 + 0.5 * np.abs(n @ light))[:, None]
+            cones = gl.GLMeshItem(vertexes=verts, faces=faces, faceColors=colors, smooth=False, shader=None,
+                                  glOptions="opaque")
+            self.addItem(cones)
+            self._overlays.append(cones)
 
         def add_label(self, xyz, text, color="#000000"):
             item = gl.GLTextItem(pos=np.asarray(xyz, float), text=text, color=QtGui.QColor(color))
             self.addItem(item)
             self._overlays.append(item)
 
-        def draw_pieces(self, pieces):
+        def draw_pieces(self, pieces, labels=False):
             for p in pieces:
-                self.add_points(p["points"], p["color"])
+                self.add_points(p["points"], p["color"], size=7 if p["kind"] == "constraint" else 5)
                 if p["arrows"] is not None:
-                    self.add_arrows(*p["arrows"], p["color"])
+                    self.add_arrows(*p["arrows"], p["color"], head=p.get("head"))
+                if labels:
+                    self.add_label(p["label_pos"], "  " + p["text"], p["color"])
 
     return MeshView
 
