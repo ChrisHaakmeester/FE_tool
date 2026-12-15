@@ -150,6 +150,9 @@ class BlockTridiagonal:
 
     Each L_kk is inverted once (it is needed for the next block anyway), so the forward and back
     substitutions are matrix-vector products. Only inv(L_kk) and L_(k+1),k are kept."""
+    PIVOT_TOL = 1e-10
+    SINGULAR = ("The stiffness matrix is singular: the part can still move or spin. "
+                "Add supports (see the boundary-condition warnings).")
 
     def __init__(self, diag: list, upper: list):
         """diag[k]: (s_k, s_k) block K_kk.  upper[k]: (s_k, s_(k+1)) block K_k,(k+1)."""
@@ -160,8 +163,13 @@ class BlockTridiagonal:
             try:
                 Lk = np.linalg.cholesky(S)
             except np.linalg.LinAlgError:
-                raise SolverError("The stiffness matrix is singular: the part can still move or spin. "
-                                  "Add supports (see the boundary-condition warnings).") from None
+                raise SolverError(self.SINGULAR) from None
+            # A part that can still move gives a zero pivot. Rounding can leave it slightly positive
+            # instead of negative (then Cholesky does not fail), so also check how much of each
+            # diagonal entry is left after elimination: about 1e-15 for a free motion, above 1e-6
+            # for a supported part, even a long slender one.
+            if (np.diag(Lk) ** 2 < self.PIVOT_TOL * np.abs(np.diag(A))).any():
+                raise SolverError(self.SINGULAR)
             Li = np.linalg.inv(Lk)
             self.Linv.append(Li)
             if k < len(upper):

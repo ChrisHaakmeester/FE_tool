@@ -155,6 +155,17 @@ def test_part_that_can_spin_is_refused():
         solve(m, STEEL, b)
 
 
+def test_part_that_can_slide_is_refused():
+    # only x fixed on one face: the part can still slide in y and z and spin about x. Here Cholesky
+    # does not fail (the zero pivots come out as tiny positive numbers), so the pivot check must catch it.
+    m = make_box_mesh((40.0, 10.0, 10.0), (4, 2, 2))
+    b = BoundaryConditions(m)
+    b.fix(select_plane(m, "x", 0.0), dirs="x")
+    b.face_force(select_plane(m, "x", 40.0), (1000.0, 0, 0))
+    with pytest.raises(SolverError, match="singular"):
+        solve(m, STEEL, b)
+
+
 def test_mesh_in_other_units_is_refused():
     m = make_box_mesh((4.0, 1.0, 1.0), (4, 2, 2))
     m = TetMesh(m.nodes, m.elements, m.surfaces, m.node_sets, units="cm")
